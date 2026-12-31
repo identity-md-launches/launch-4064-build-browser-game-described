@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import type { Moss, MossUniforms } from './moss';
+import { letLightThrough } from './leaflight';
 import { clamp } from './math';
 import { V_MAX, V_MIN, frameAt, makeFrame, stand } from './wallshape';
 
@@ -65,6 +66,7 @@ export class Flowers {
   float nodding = sin(uTime * 2.1 + instanceMatrix[3].x * 3.1 + instanceMatrix[3].y * 2.3) * (0.05 + uWind * 0.12) * transformed.y;
   transformed.x += nodding;
   transformed *= 1.0 - pow(1.0 - age, 3.0);`);
+      if (head) shader.fragmentShader = letLightThrough(shader.fragmentShader, 0.8);
       if (head) shader.vertexShader = shader.vertexShader.replace('#include <color_vertex>', '#include <color_vertex>\n  vColor.rgb = mix(color, vColor.rgb, step(0.9, color.b));');
     };
     material.customProgramCacheKey = () => (head ? 'bloom head' : 'bloom stem');

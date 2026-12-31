@@ -8,6 +8,7 @@ import { clamp, seeded } from './math';
 import type { Moss } from './moss';
 import { PULSE_GLSL, type PulseUniforms } from './pulse';
 import { Sprig } from './sprig';
+import { letLightThrough } from './leaflight';
 import type { Surface } from './textures';
 import { V_TOP, frameAt, makeFrame } from './wallshape';
 
@@ -91,6 +92,7 @@ export class Plants {
   float gust = sin(uTime * 1.2 + instanceMatrix[3].x * 0.4 + far) + 0.5 * sin(uTime * 2.6 + far * 1.7);
   transformed.x += gust * (0.35 + uWind) * 0.028 * far * far;
   ${lit ? 'vColor.rgb *= 1.0 + pulseLight(instanceMatrix[3].xyz + transformed) * 1.3;' : ''}`);
+      if (lit) shader.fragmentShader = letLightThrough(shader.fragmentShader, 0.75);
     };
     material.customProgramCacheKey = () => (lit ? 'unfold lit' : 'unfold depth');
   }

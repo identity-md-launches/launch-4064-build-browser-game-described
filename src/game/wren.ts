@@ -2,8 +2,9 @@
 // leaves a seed where it stood. It is as long as the moss's first patch is wide.
 import * as THREE from 'three';
 import { clamp, ease, mix, noise, smooth } from './math';
+import { under, type Shade } from './shade';
 import type { Surface } from './textures';
-import { U_LIMIT, frameAt, makeFrame, topness } from './wallshape';
+import { U_LIMIT, frameAt, makeFrame, stand, topness } from './wallshape';
 
 const FLIGHT = 2.4;
 const STAYS = 15;
@@ -30,7 +31,11 @@ export class Wren {
   private facing = -1;
   private look = 0;
 
-  constructor(scene: THREE.Scene, pile: Surface) {
+  private shadow: THREE.Mesh;
+  private lie = new THREE.Quaternion();
+
+  constructor(scene: THREE.Scene, pile: Surface, shade: Shade) {
+    this.shadow = shade.patch();
     const plumage = new THREE.MeshStandardMaterial({ vertexColors: true, map: pile.map, bumpMap: pile.relief, bumpScale: 0.7, roughness: 0.85 });
     const horn = new THREE.MeshStandardMaterial({ color: 0x7a5a3c, roughness: 0.5, bumpMap: pile.relief, bumpScale: 0.1 });
     const eye = new THREE.MeshStandardMaterial({ color: 0x120d0a, roughness: 0.08, bumpMap: pile.relief, bumpScale: 0.02, envMapIntensity: 2 });
@@ -101,7 +106,7 @@ export class Wren {
     scene.add(this.group);
   }
 
-  clear(): void { this.state = 'away'; this.group.visible = false; }
+  clear(): void { this.state = 'away'; this.group.visible = false; this.shadow.visible = false; }
 
   get about(): boolean { return this.state === 'here'; }
 
@@ -150,6 +155,7 @@ export class Wren {
       this.position.y += Math.sin(this.hop * Math.PI) * 0.22;
       if (this.clock > STAYS) { this.state = 'going'; this.clock = 0; this.facing = 1; this.from.set(this.to.x + 18, this.to.y + 10, this.to.z + 9); happened = 'left'; }
     }
+    if (this.state === 'here') under(this.shadow, this.frame, stand(this.frame, 0, this.lie), 0.75, 0.6); else this.shadow.visible = false;
     this.hop = Math.max(0, this.hop - dt * 4);
     this.look = Math.max(0, this.look - dt * 0.55);
     this.group.position.copy(this.position);

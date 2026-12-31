@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { clamp, ease, mix, noise, smooth } from './math';
 import { cushionGeometry, type Moss } from './moss';
+import { under, type Shade } from './shade';
 import type { Surface } from './textures';
 import { U_LIMIT, frameAt, makeFrame, stand } from './wallshape';
 
@@ -37,9 +38,11 @@ export class Snail {
   private shell = new THREE.Group();
   private horns: THREE.Group[] = [];
   private nest = new THREE.Group();
+  private shadow: THREE.Mesh;
   private blankets: THREE.Mesh[] = [];
 
-  constructor(scene: THREE.Scene, pile: Surface, stone: Surface, private moss: Moss) {
+  constructor(scene: THREE.Scene, pile: Surface, stone: Surface, private moss: Moss, shade: Shade) {
+    this.shadow = shade.patch();
     const skin = new THREE.MeshStandardMaterial({ map: stone.map, bumpMap: pile.relief, bumpScale: 0.9, color: 0xc4ab8c, roughness: 0.32, envMapIntensity: 1.4 });
     const foot = new THREE.SphereGeometry(1, 28, 16);
     const at = foot.attributes.position;
@@ -196,6 +199,7 @@ export class Snail {
     this.group.position.copy(this.frame.position);
     stand(this.frame, this.heading, this.turn);
     this.group.quaternion.copy(this.turn);
+    under(this.shadow, this.frame, this.turn, 1.55 - this.tucked * 0.4, 0.85);
     const at = this.body.geometry.attributes.position;
     for (let i = 0; i < at.count; i += 1) {
       const x = this.rest[i * 3];

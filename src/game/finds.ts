@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ease } from './math';
+import { under, type Shade } from './shade';
 import type { Surface } from './textures';
 import { frameAt, makeFrame, stand } from './wallshape';
 
@@ -14,7 +15,7 @@ export class Finds {
   readonly list: Find[] = [];
   private kept: Kept[] = [];
 
-  constructor(scene: THREE.Scene, stone: Surface, glow: THREE.Texture) {
+  constructor(scene: THREE.Scene, stone: Surface, glow: THREE.Texture, shade: Shade) {
     const relief = stone.relief;
     const metal = (color: number, roughness: number): THREE.MeshStandardMaterial => new THREE.MeshStandardMaterial({ color, metalness: 0.85, roughness, bumpMap: relief, bumpScale: 0.5, envMapIntensity: 1.8 });
     const matte = (color: number, roughness: number): THREE.MeshStandardMaterial => new THREE.MeshStandardMaterial({ color, roughness, map: stone.map, bumpMap: relief, bumpScale: 0.5, envMapIntensity: 1.2 });
@@ -61,6 +62,7 @@ export class Finds {
       sprite.scale.setScalar(1.3);
       group.add(sprite);
       scene.add(group);
+      under(shade.patch(), frameAt(u, v, makeFrame(), true, 0.02), group.quaternion, 0.8, 0.7);
       const find: Find = { u, v, line, found: false, at: frame.position.clone() };
       this.list.push(find);
       this.kept.push({ find, group, glint, home: frame.position.clone(), normal: frame.normal.clone(), rise: 0 });

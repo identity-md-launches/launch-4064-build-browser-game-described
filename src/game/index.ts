@@ -25,17 +25,19 @@ import { FIREFLIES, Fireflies } from './fireflies';
 import { Flowers } from './flowers';
 import { buildGarden } from './garden';
 import { Notes, control, objective } from './guide';
+import { layMist } from './haze';
 import { clamp, ease, seeded, smooth } from './math';
 import { Moss } from './moss';
 import { clearOverlay, drawOverlay, type Mark } from './overlay';
 import { PLANT_DAMP, PLANTS_MOST, Plants, type Plant } from './plants';
 import { Pulses } from './pulse';
 import { Seeds } from './seeds';
+import { Shade } from './shade';
 import { Snail } from './snail';
 import { Swallows } from './swallows';
-import { barkSurface, glowTexture, mossSurface, skyReflection, stoneSurface, turfSurface } from './textures';
+import { barkSurface, featherSurface, glowTexture, grassCard, leafCard, mossSurface, skyReflection, softPatch, stoneSurface, turfSurface } from './textures';
 import { Tip } from './tip';
-import { View, makeRenderer } from './view';
+import { Picture, View } from './view';
 import { buildWall } from './wall';
 import { FACE, U_LIMIT, V_MAX, V_MIN, topness } from './wallshape';
 import { Wren } from './wren';
@@ -44,6 +46,8 @@ const START = { u: -7.6, v: 4.2 };
 /** Seconds. Just over five minutes and well inside eight, so a slow machine cannot carry a day outside them. */
 const SHORT_DAY = 306;
 const LONG_DAY = 420;
+/** As far left as the moss goes, short of the gatepost. */
+const U_LEFT = -U_LIMIT + 1.4;
 /** Units a second with no water at all, and how much a full store adds. */
 const CREEP = 0.66;
 const CREEP_WET = 0.42;
@@ -63,6 +67,7 @@ const GLOW = new THREE.Color(0xd8ff7a);
 const PLANT_NAMES = { fern: 'fern', toadflax: 'toadflax', harebell: 'harebells' };
 
 function setup(kit: Kit): Game {
+  layMist();
   const scene = new THREE.Scene();
   const view = new View();
   const camera = view.camera;
@@ -75,23 +80,25 @@ function setup(kit: Kit): Game {
   const uTime = { value: 0 };
   const uWind = { value: 0.3 };
   const pulses = new Pulses();
-  const live = { uTime, uWind, uPulse: pulses.uniforms.uPulse, uPulseColor: pulses.uniforms.uPulseColor };
+  const uFocus = { value: new THREE.Vector3() };
+  const live = { uTime, uWind, uFocus, uPulse: pulses.uniforms.uPulse, uPulseColor: pulses.uniforms.uPulseColor };
   const stone = stoneSurface(kit);
   const pile = mossSurface(kit);
   const turf = turfSurface(kit);
   const glow = glowTexture(kit);
-  const garden = buildGarden(kit, scene, live, turf, barkSurface(kit));
+  const shade = new Shade(scene, softPatch(kit));
+  const garden = buildGarden(kit, scene, live, { turf, bark: barkSurface(kit), stone, leaves: leafCard(kit), grass: grassCard(kit) }, shade);
   const moss = new Moss(kit, scene, pile, live);
-  const wall = { uCover: { value: moss.texture }, uWet: { value: 0 }, uPulse: live.uPulse, uPulseColor: live.uPulseColor };
+  const wall = { uCover: { value: moss.texture }, uWet: { value: 0 }, uPlain: { value: 0 }, uPulse: live.uPulse, uPulseColor: live.uPulseColor };
   buildWall(kit, scene, stone, pile, wall);
   const flowers = new Flowers(kit, scene, moss, live, pile.relief);
   const drips = new Drips(scene, moss, glow, stone.relief);
   const dew = new Dew(kit, scene, stone, START);
-  const finds = new Finds(scene, stone, glow);
+  const finds = new Finds(scene, stone, glow, shade);
   const plants = new Plants(kit, scene, moss, live, turf);
   const seeds = new Seeds(scene, pile);
-  const snail = new Snail(scene, pile, stone, moss);
-  const wren = new Wren(scene, pile);
+  const snail = new Snail(scene, pile, stone, moss, shade);
+  const wren = new Wren(scene, featherSurface(kit), shade);
   const swallows = new Swallows(scene, pile);
   const fireflies = new Fireflies(scene);
   const tip = new Tip(scene, pile);
@@ -99,7 +106,6 @@ function setup(kit: Kit): Game {
   const sound = createSound(kit);
   const notes = new Notes(kit.hud);
   const aims = new Aims();
-  const render = makeRenderer(kit, scene, camera);
 
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.castShadow = true;
@@ -112,6 +118,7 @@ function setup(kit: Kit): Game {
   scene.add(sun, sun.target);
   const sky = new THREE.HemisphereLight(0xffffff, 0x445522, 1);
   scene.add(sky);
+  const picture = new Picture(kit, scene, camera, sun);
 
   // ---- the day -------------------------------------------------------------
   const day = makeDaylight();
@@ -230,7 +237,7 @@ function setup(kit: Kit): Game {
     moss.spread(u, v, 1.9, 1);
     if (planted === 1) notes.now(grown.kind === 'fern' ? 'Planted. The stone is damp here, so this will be a fern.' : grown.kind === 'harebell' ? 'Planted. Up in the light on the top, this will be harebells.' : 'Planted. On the dry face, this will be toadflax. It hangs.', 6);
     else if (planted === 2) notes.say(`This one will be ${grown.kind === 'fern' ? 'a fern' : PLANT_NAMES[grown.kind]}. Stay close, and it drinks from you and grows faster.`, 5);
-    else if (planted === 3) notes.say('Where you plant decides what comes up: damp stone, dry stone or the top of the wall.', 5);
+    else if (planted === 3) notes.say('What comes up depends on the stone: damp, dry, or the top.', 5);
   };
 
   /** Rain, wet stone and the moss's own water all bring a plant on. */
@@ -257,6 +264,12 @@ function setup(kit: Kit): Game {
     if (fireflies.following === 1) notes.say('It comes along with you. Buds that are still closed open in its light.', 5);
   };
 
+  /** How far off the nearest running water is, for the ear. */
+  const nearestWater = (): number => {
+    const drip = drips.nearest(u, v, () => true);
+    return drip ? Math.hypot(drip.u - u, drip.v - v) : 99;
+  };
+
   /** Everything that lives whether or not a day is being played. */
   const animate = (dt: number): void => {
     clock += dt;
@@ -265,6 +278,7 @@ function setup(kit: Kit): Game {
     daylight(progress, now.cloud, day);
     uWind.value += (0.25 + now.rain * 0.5 + Math.sin(clock * 0.21) * 0.15 - uWind.value) * ease(1, dt);
     wall.uWet.value += (now.rain - wall.uWet.value) * ease(now.rain > wall.uWet.value ? 0.7 : 0.09, dt);
+    wall.uPlain.value = kit.quality === 'low' ? 1 : 0;
     haze.color.copy(day.horizon).lerp(day.zenith, 0.22);
     haze.density = 0.0036 + now.cloud * 0.0035 + (1 - Math.min(1, progress * 7)) * 0.0075 + day.night * 0.002;
     sun.color.copy(day.sunColor);
@@ -276,8 +290,14 @@ function setup(kit: Kit): Game {
     sky.intensity = day.fill * 1.25;
     scene.environmentIntensity = 0.42 * (0.3 + 0.7 * (1 - day.night)) * (1 - now.cloud * 0.25);
 
+    // Warm at the two ends of the day, a little cool in the rain, blue once the sun has gone.
+    const golden = (1 - smooth(0.04, 0.22, progress)) * 0.6 + smooth(0.68, 0.84, progress) * (1 - day.night);
+    picture.grade.tint.setRGB(1 + golden * 0.05 - now.cloud * 0.03 - day.night * 0.05, 1, 1 - golden * 0.06 + now.cloud * 0.02 + day.night * 0.07);
+    picture.grade.corners = 0.34 + day.night * 0.14;
+
     pulses.update(dt);
     tip.update(dt, clock, u, v, speed.x, speed.y, water, Math.max(day.night, now.cloud * 0.25));
+    uFocus.value.copy(tip.frame.position);
     drips.update(dt, clock, now.rain, landing);
     dew.update(dt, progress);
     finds.update(dt, clock);
@@ -293,8 +313,11 @@ function setup(kit: Kit): Game {
     sound.update(dt, {
       day: progress, rain: now.rain, creep: clamp(speed.length(), 0, 1),
       life: clamp(reached() / DRIPS * 0.4 + flowers.opened / 600 + plants.grown * 0.06, 0, 1), asleep: snail.mood === 'asleep',
+      water: clamp(1.3 - nearestWater() / 5, 0, 1), flowers: clamp(flowers.opened / 120, 0, 1),
     });
-    if (wren.update(dt, clock) === 'sang') sound.play('wren');
+    const bird = wren.update(dt, clock);
+    if (bird === 'sang') sound.play('wren');
+    else if (bird === 'left') sound.play('wings');
   };
 
   const snailSteps = (dt: number): void => {
@@ -329,6 +352,7 @@ function setup(kit: Kit): Game {
     if (visits < WREN_AT.length && progress > WREN_AT[visits] && rain < 0.1) {
       visits += 1;
       const side = u > U_LIMIT - 5 ? -1 : 1;
+      sound.play('wings');
       wren.visit(u + side * 2.7, v > FACE - 1 ? v + 0.8 : Math.min(v + 1.3, FACE - 1.6));
     }
     if (cloud > 0.5 && rain < 0.1 && !raining && once(progress < 0.5 ? 'cloud1' : 'cloud2')) {
@@ -352,7 +376,7 @@ function setup(kit: Kit): Game {
   const game: Game = {
     scene,
     camera,
-    render,
+    render: (renderer) => picture.draw(renderer),
     start(options: RunOptions) {
       length = options.day === 'long' ? LONG_DAY : SHORT_DAY;
       showers = forecast(Math.random);
@@ -381,7 +405,7 @@ function setup(kit: Kit): Game {
       const pace = (CREEP + CREEP_WET * water) * (moss.coverAt(u, v) > 0.8 && speed.length() > 0.05 && moss.coverAt(u + speed.x * 0.7, v + speed.y * 0.7) > 0.8 ? OVER_MOSS : 1);
       view.steer(input.move.x, input.move.y, tip.frame, v, want).multiplyScalar(pace * (resting ? 0.3 : 1));
       speed.lerp(want, ease(5, dt));
-      u = clamp(u + speed.x * dt, -U_LIMIT, U_LIMIT);
+      u = clamp(u + speed.x * dt, U_LEFT, U_LIMIT);
       v = clamp(v + speed.y * dt, V_MIN, V_MAX);
       crept += speed.length() * dt;
       const fresh = moss.spread(u, v, 0.95 + water * 0.5, dt * (speed.length() > 0.15 ? 2.6 : 0.7));
@@ -494,6 +518,7 @@ function setup(kit: Kit): Game {
         notes.say(visits === 1 ? 'A wren. It has let a seed fall beside you.' : 'The wren is back, with another seed.', 5);
       }
       view.place(dt, tip.frame, v, false);
+      view.frameIn(dt, kit.hud.layout());
 
       // ---- what the player is told ------------------------------------------------------
       const hud = kit.hud;
@@ -553,6 +578,7 @@ function setup(kit: Kit): Game {
       snailSteps(dt);
       animate(dt);
       view.place(dt, tip.frame, v, false);
+      view.frameIn(dt, null);
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {

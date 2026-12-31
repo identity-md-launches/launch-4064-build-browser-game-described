@@ -11,6 +11,8 @@ import { FACE, HALF, ROUND, V_BACK, V_END, crown, relief, surface, type Relief }
 export interface WallUniforms extends PulseUniforms {
   uCover: { value: THREE.Texture };
   uWet: { value: number };
+  /** 1 on the low setting: the fine relief is left out. */
+  uPlain: { value: number };
 }
 
 const STONES = [0xb3aea2, 0x98968f, 0xbdb29c, 0x868d90, 0xa49f92, 0xc6beac].map((c) => new THREE.Color(c));
@@ -98,22 +100,59 @@ export function rough(geometry: THREE.BufferGeometry, amount: number, scale: num
   return geometry;
 }
 
+/** Lays a texture flat on each side of a rough thing, so it is never drawn out or pinched. */
+export function wrap(geometry: THREE.BufferGeometry, scale: number): THREE.BufferGeometry {
+  const g = geometry.index ? geometry.toNonIndexed() : geometry;
+  const at = g.attributes.position;
+  const uv = new Float32Array(at.count * 2);
+  const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  for (let i = 0; i < at.count; i += 3) {
+    a.fromBufferAttribute(at, i);
+    b.fromBufferAttribute(at, i + 1).sub(a);
+    c.fromBufferAttribute(at, i + 2).sub(a);
+    b.cross(c);
+    const [x, y, z] = [Math.abs(b.x), Math.abs(b.y), Math.abs(b.z)];
+    for (let k = i; k < i + 3; k += 1) {
+      const px = at.getX(k);
+      const py = at.getY(k);
+      const pz = at.getZ(k);
+      const flat = y >= x && y >= z;
+      uv[k * 2] = (flat ? px : x > z ? pz : px) / scale;
+      uv[k * 2 + 1] = (flat ? pz : py) / scale;
+    }
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return g;
+}
+
 export function buildWall(kit: Kit, scene: THREE.Scene, stone: Surface, moss: Surface, uniforms: WallUniforms): void {
   const material = new THREE.MeshStandardMaterial({ map: stone.map, bumpMap: stone.relief, bumpScale: 1.7, roughness: 0.92, metalness: 0, vertexColors: true });
   const pile = { value: moss.map };
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uCover = uniforms.uCover;
     shader.uniforms.uWet = uniforms.uWet;
+    shader.uniforms.uPlain = uniforms.uPlain;
     shader.uniforms.uPile = pile;
     shader.uniforms.uPulse = uniforms.uPulse;
     shader.uniforms.uPulseColor = uniforms.uPulseColor;
     shader.vertexShader = `attribute vec2 aCell;\nvarying vec2 vCell;\nvarying vec3 vStone;\n${shader.vertexShader}`
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vCell = aCell;\n  vStone = position;');
-    shader.fragmentShader = `uniform sampler2D uCover;\nuniform sampler2D uPile;\nuniform float uWet;\nvarying vec2 vCell;\nvarying vec3 vStone;\n${PULSE_GLSL}\n${shader.fragmentShader}`
+    shader.fragmentShader = `uniform sampler2D uCover;\nuniform sampler2D uPile;\nuniform float uWet;\nuniform float uPlain;\nvarying vec2 vCell;\nvarying vec3 vStone;\n${PULSE_GLSL}\n${shader.fragmentShader}`
+      // The stone's own pattern is laid from whichever side each part faces, so it is not drawn out where one stone curves in to the next.
+      .replace('#include <map_fragment>', `
+  vec3 stepX = dFdx(vStone);
+  vec3 stepY = dFdy(vStone);
+  vec3 faces = abs(cross(stepX, stepY));
+  bool level = faces.y > faces.x * 1.2 && faces.y > faces.z * 1.2;
+  bool sideways = !level && faces.x > faces.z * 1.2;
+  vec2 stoneAt = (level ? vStone.xz : sideways ? vStone.zy : vStone.xy) / 4.5;
+  vec2 stoneX = (level ? stepX.xz : sideways ? stepX.zy : stepX.xy) / 4.5;
+  vec2 stoneY = (level ? stepY.xz : sideways ? stepY.zy : stepY.xy) / 4.5;
+  diffuseColor *= textureGrad(map, stoneAt, stoneX, stoneY);`)
       .replace('#include <color_fragment>', `#include <color_fragment>
   vec4 cover = texture2D(uCover, vCell);
   // The same grain again, finer, so the stone holds up close to.
-  float fine = texture2D(map, vMapUv.yx * 6.3).g * 0.6 + texture2D(map, vMapUv * 17.0).g * 0.4;
+  float fine = textureGrad(map, stoneAt.yx * 6.3, stoneX.yx * 6.3, stoneY.yx * 6.3).g * 0.6 + textureGrad(map, stoneAt * 17.0, stoneX * 17.0, stoneY * 17.0).g * 0.4;
   diffuseColor.rgb *= 0.42 + fine * 0.78;
   vec3 pile = texture2D(uPile, vMapUv * 2.4).rgb;
   float green = smoothstep(0.16, 0.5, cover.r + (pile.g - 0.55) * 0.35);
@@ -124,6 +163,14 @@ export function buildWall(kit: Kit, scene: THREE.Scene, stone: Surface, moss: Su
   diffuseColor.rgb *= mix(1.0, 0.6, uWet * (1.0 - green * 0.7));
   diffuseColor.rgb = mix(diffuseColor.rgb, pile * vec3(0.17, 0.27, 0.06), green);
   diffuseColor.rgb += vec3(0.16, 0.18, 0.2) * silver * (1.0 - green);`)
+      // Relief at two sizes: the lie of the stone, and grit on it; or the heads of the moss where it is green.
+      // The fine part is read from what the colour already looked up, so it costs nothing more.
+      .replace('#include <normal_fragment_maps>', `
+  {
+    float close = smoothstep(40.0, 7.0, length(vViewPosition)) * (1.0 - uPlain);
+    float height = mix(textureGrad(bumpMap, stoneAt, stoneX, stoneY).x * bumpScale + fine * 1.7 * close, pile.g * 2.0 * close, green);
+    normal = perturbNormalArb(-vViewPosition, normal, vec2(dFdx(height), dFdy(height)), faceDirection);
+  }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
   totalEmissiveRadiance += pulseLight(vStone) * (0.05 + green * 0.3) * pile;`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -135,20 +182,21 @@ export function buildWall(kit: Kit, scene: THREE.Scene, stone: Surface, moss: Su
     const mesh = new THREE.Mesh(sheet(v0, v1, s), material);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    mesh.renderOrder = -5; // first, so nothing behind it is painted only to be covered
     scene.add(mesh);
   }
 
   const plain = new THREE.MeshStandardMaterial({ map: stone.map, bumpMap: stone.relief, bumpScale: 2.5, roughness: 0.95, color: 0xaaa08e });
-  const add = (geometry: THREE.BufferGeometry, x: number, y: number, z: number): THREE.Mesh => {
-    const mesh = new THREE.Mesh(geometry, plain);
+  const add = (geometry: THREE.BufferGeometry, x: number, y: number, z: number, tidy = false): THREE.Mesh => {
+    const mesh = new THREE.Mesh(tidy ? geometry : wrap(geometry, 4.5), plain);
     mesh.position.set(x, y, z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     scene.add(mesh);
     return mesh;
   };
-  add(endFace(HALF), 0, 0, 0);
-  add(endFace(-HALF), 0, 0, 0);
+  add(endFace(HALF), 0, 0, 0, true);
+  add(endFace(-HALF), 0, 0, 0, true);
 
   // The left end meets an old gatepost with a ball on it.
   add(rough(new THREE.BoxGeometry(6, 5.4, 9, 10, 10, 14), 0.5, 0.35, 3), -28.6, 2.4, 0);

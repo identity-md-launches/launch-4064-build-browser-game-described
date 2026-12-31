@@ -66,7 +66,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const { free } = layout;
-  const margin = layout.shape === 'wide' ? 34 : 30;
+  const margin = layout.shape === 'wide' ? 35 : 32;
   const l = free.left + margin;
   const r = free.right - margin;
   const t = free.top + margin;
@@ -91,6 +91,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
     y = clamp(y, t, b);
     // Two marks pushed to the same spot on the edge stand one above the other.
     for (const other of used) if (Math.hypot(other.x - x, other.y - y) < size * 4.5) y = y + size * 4.5 > b ? other.y - size * 4.5 : other.y + size * 4.5;
+    y = clamp(y, t, b);
     used.push({ x, y });
     const bob = still ? 0 : Math.sin(clock * 2.4) * 2;
     ctx.save();
@@ -128,8 +129,9 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
   if (ring && ring.part > 0) {
     point.copy(ring.at).project(camera);
     if (point.z < 1) {
-      const x = clamp((point.x * 0.5 + 0.5) * layout.width, l, r);
-      const y = clamp((-point.y * 0.5 + 0.5) * layout.height, t, b);
+      // The ring is wider than a mark, so it keeps a little further in.
+      const x = clamp((point.x * 0.5 + 0.5) * layout.width, l + 6, r - 6);
+      const y = clamp((-point.y * 0.5 + 0.5) * layout.height, t + 6, b - 6);
       ctx.lineWidth = 5;
       ctx.strokeStyle = 'rgba(16, 24, 14, 0.5)';
       ctx.beginPath();

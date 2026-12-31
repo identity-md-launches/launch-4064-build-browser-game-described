@@ -6,8 +6,9 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import type { Kit } from '../platform/kit/types';
+import type { HudLayout, Kit } from '../platform/kit/types';
 import { groundHeight } from './garden';
 import { clamp, ease, mix, smooth } from './math';
 import { FACE, topness, type Frame } from './wallshape';
@@ -25,6 +26,10 @@ export class View {
   private wanted = new THREE.Vector3();
   private look = new THREE.Vector3();
   private aside = 0;
+  /** How far up the picture is moved, in pixels of the view. */
+  private lift = 0;
+  private width = 1;
+  private height = 1;
 
   /** Puts the camera behind a new run, without a glide from wherever it was. */
   begin(frame: Frame, v: number): void {
@@ -81,7 +86,8 @@ export class View {
       this.focus.y + Math.sin(rise) * distance,
       this.focus.z + Math.cos(this.yaw) * Math.cos(rise) * distance,
     );
-    // Never inside the stone, never under the grass.
+    // Never inside the stone, never under the grass, and never round the back of the gatepost at the left end.
+    c.x = Math.max(c.x, mix(-23.4, -60, back));
     if (c.y < copingHeight(clamp(c.x, -26, 26)) + 1.1 && this.focus.z > 0) c.z = Math.max(c.z, 3.4 + (FACE - Math.min(c.y, FACE)) * 0.06 + 1.4);
     c.y = Math.max(c.y, Math.max(0, groundHeight(c.x, c.z)) + mix(0.9, 3, back));
     this.look.copy(this.focus);
@@ -97,6 +103,18 @@ export class View {
     this.camera.lookAt(this.look);
   }
 
+  /**
+   * On an upright phone the buttons take the lower part of the view, so the moss is held in the middle of what is
+   * left above them, not in the middle of the whole. `layout` is null on the title and the end of the day.
+   */
+  frameIn(dt: number, layout: HudLayout | null): void {
+    const to = layout && layout.shape === 'upright' ? layout.height / 2 - (layout.free.top + layout.free.bottom) / 2 : 0;
+    this.lift = dt === 0 ? to : this.lift + (to - this.lift) * ease(3, dt);
+    if (layout) { this.width = layout.width; this.height = layout.height; }
+    if (Math.abs(this.lift) < 0.5) { if (this.camera.view?.enabled) this.camera.clearViewOffset(); return; }
+    this.camera.setViewOffset(this.width, this.height, 0, this.lift, this.width, this.height);
+  }
+
   /** How far to frame the scene aside for a menu panel. */
   makeRoom(dt: number, wanted: boolean): void {
     const to = wanted ? 1 : 0;
@@ -104,22 +122,101 @@ export class View {
   }
 }
 
-/** Draws through a light bloom, or straight to the screen on the low setting. */
-export function makeRenderer(kit: Kit, scene: THREE.Scene, camera: THREE.PerspectiveCamera): (renderer: THREE.WebGLRenderer) => void {
-  let composer: EffectComposer | null = null;
-  const size = new THREE.Vector2();
-  let drawnAt = '';
-  return (renderer) => {
-    if (kit.quality === 'low') { renderer.render(scene, camera); return; }
-    renderer.getDrawingBufferSize(size);
-    if (!composer) {
-      composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 2 }));
-      composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.26, 0.6, 0.95));
-      composer.addPass(new OutputPass());
-    }
-    const key = `${size.x}x${size.y}`;
-    if (key !== drawnAt) { drawnAt = key; composer.setPixelRatio(1); composer.setSize(size.x, size.y); }
-    composer.render();
-  };
+/** The last touch on the picture: how the hour colours it, and how far the corners fall away. The foot and head of the picture are a little darker, where the read-outs stand. */
+export interface Grade { tint: THREE.Color; corners: number }
+
+const GRADE_VERTEX = `
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const GRADE_FRAGMENT = `
+uniform sampler2D tDiffuse;
+uniform vec3 uTint;
+uniform float uCorners;
+varying vec2 vUv;
+void main() {
+  vec4 c = texture2D(tDiffuse, vUv);
+  float light = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+  c.rgb = mix(vec3(light), c.rgb, 1.07) * uTint;
+  vec2 q = vUv - vec2(0.5, 0.53);
+  float away = dot(q, q) * 2.0;
+  c.rgb *= 1.0 - uCorners * smoothstep(0.18, 1.05, away) - 0.46 * smoothstep(0.24, 0.02, vUv.y) - 0.16 * smoothstep(0.86, 1.0, vUv.y);
+  gl_FragColor = vec4(max(c.rgb, 0.0), c.a);
+}`;
+
+/** Frames longer than this, in milliseconds, for this many seconds together, and a little is taken off the drawing. */
+const SLOW = 36;
+const PATIENCE = 4;
+
+/**
+ * Draws through bloom and a light grade, or straight to the screen on the low setting. It also keeps an eye on
+ * the time a frame takes. If that stays long, it refreshes the shadows less often and smooths edges less, and then
+ * no longer smooths them. The glow stays, and what is in the world never changes.
+ */
+export class Picture {
+  readonly grade: Grade = { tint: new THREE.Color(1, 1, 1), corners: 0.4 };
+  private uniforms = { tDiffuse: { value: new THREE.Texture() }, uTint: { value: new THREE.Color(1, 1, 1) }, uCorners: { value: 0.4 } };
+  private composer: EffectComposer | null = null;
+  private target: THREE.WebGLRenderTarget | null = null;
+  private size = new THREE.Vector2();
+  private drawnAt = '';
+  private quality = '';
+  private step = 0;
+  private last = 0;
+  private usual = 24;
+  private slowFor = 0;
+  private frames = 0;
+
+  constructor(private kit: Kit, private scene: THREE.Scene, private camera: THREE.PerspectiveCamera, private sun: THREE.DirectionalLight) {
+    // The sun hardly moves between two frames, so its shadows are drawn on every second one.
+    sun.shadow.autoUpdate = false;
+    sun.shadow.needsUpdate = true;
+  }
+
+  private watch(): void {
+    if (this.kit.quality !== this.quality) { this.quality = this.kit.quality; this.step = 0; this.slowFor = 0; this.usual = 24; this.drop(); }
+    const now = performance.now();
+    const took = now - this.last;
+    this.last = now;
+    if (took <= 0 || took > 400) return; // the first frame, or back from another tab
+    this.usual += (took - this.usual) * 0.05;
+    this.slowFor = this.usual > SLOW ? this.slowFor + took / 1000 : Math.max(0, this.slowFor - took / 500);
+    if (this.slowFor < PATIENCE || this.step >= 2) return;
+    this.step += 1;
+    this.slowFor = 0;
+    this.usual = 28;
+    this.drop();
+  }
+
+  private drop(): void {
+    this.composer?.dispose();
+    this.target?.dispose();
+    this.composer = null;
+    this.target = null;
+    this.drawnAt = '';
+  }
+
+  private build(renderer: THREE.WebGLRenderer): EffectComposer {
+    const samples = this.step > 1 ? 0 : this.step === 1 || this.kit.quality === 'medium' ? 2 : 4;
+    this.target = new THREE.WebGLRenderTarget(this.size.x, this.size.y, { type: THREE.HalfFloatType, samples });
+    const composer = new EffectComposer(renderer, this.target);
+    composer.addPass(new RenderPass(this.scene, this.camera));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(this.size.x / 2, this.size.y / 2), 0.28, 0.62, 0.95));
+    composer.addPass(new ShaderPass(new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: GRADE_VERTEX, fragmentShader: GRADE_FRAGMENT, depthTest: false, depthWrite: false })));
+    composer.addPass(new OutputPass());
+    return composer;
+  }
+
+  draw(renderer: THREE.WebGLRenderer): void {
+    this.watch();
+    this.frames += 1;
+    if (this.frames % (this.step > 0 ? 4 : 2) === 0) this.sun.shadow.needsUpdate = true;
+    if (this.kit.quality === 'low') { renderer.render(this.scene, this.camera); return; }
+    renderer.getDrawingBufferSize(this.size);
+    this.composer ??= this.build(renderer);
+    this.uniforms.uTint.value.copy(this.grade.tint);
+    this.uniforms.uCorners.value = this.grade.corners;
+    const key = `${this.size.x}x${this.size.y}`;
+    if (key !== this.drawnAt) { this.drawnAt = key; this.composer.setPixelRatio(1); this.composer.setSize(this.size.x, this.size.y); }
+    this.composer.render();
+  }
 }

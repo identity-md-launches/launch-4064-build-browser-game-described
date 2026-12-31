@@ -5,7 +5,7 @@ import type { Kit } from '../platform/kit/types';
 import { clamp, mix, noise, smooth } from './math';
 import { PULSE_GLSL, type PulseUniforms } from './pulse';
 import type { Surface } from './textures';
-import { HALF, V_BACK, V_MAX, V_MIN, frameAt, makeFrame, stand } from './wallshape';
+import { HALF, V_BACK, V_MAX, V_MIN, frameAt, makeFrame, softSurface, stand } from './wallshape';
 
 const COLS = 208;
 const ROWS = 86;
@@ -37,6 +37,63 @@ export function growing(material: THREE.MeshStandardMaterial, uniforms: MossUnif
   material.customProgramCacheKey = () => `growing ${pace} ${lean}`;
 }
 
+/** The wall in blocks, so that what is behind the camera or far along the wall is not drawn. */
+const BLOCKS_U = 8;
+const BLOCKS_V = 2;
+const BLOCK_CELLS = Math.ceil(COLS / BLOCKS_U) * Math.ceil(ROWS / BLOCKS_V);
+
+/** One shape set in many places along the wall, each block of the wall drawn on its own. */
+class Patches {
+  private blocks: Array<{ mesh: THREE.InstancedMesh; born: THREE.InstancedBufferAttribute; count: number }> = [];
+
+  constructor(scene: THREE.Scene, shape: THREE.BufferGeometry, material: THREE.Material, private most: number, shadow: boolean) {
+    const white = new THREE.Color(0xffffff);
+    const p = new THREE.Vector3();
+    for (let j = 0; j < BLOCKS_V; j += 1) {
+      for (let i = 0; i < BLOCKS_U; i += 1) {
+        const own = shape.clone();
+        const born = new THREE.InstancedBufferAttribute(new Float32Array(most), 1);
+        own.setAttribute('aBorn', born);
+        const mesh = new THREE.InstancedMesh(own, material, most);
+        mesh.setColorAt(0, white);
+        mesh.count = 0;
+        mesh.castShadow = shadow;
+        mesh.receiveShadow = true;
+        // Everything it could ever hold, worked out once from the stone under it.
+        const box = new THREE.Box3();
+        for (let a = 0; a <= 4; a += 1) {
+          for (let b = 0; b <= 6; b += 1) box.expandByPoint(softSurface(((i + a / 4) / BLOCKS_U) * HALF * 2 - HALF, ((j + b / 6) / BLOCKS_V) * V_BACK, p, 0));
+        }
+        mesh.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+        mesh.boundingSphere.radius += 1.2;
+        scene.add(mesh);
+        this.blocks.push({ mesh, born, count: 0 });
+      }
+    }
+  }
+
+  clear(): void { for (const block of this.blocks) { block.count = 0; block.mesh.count = 0; } }
+
+  add(u: number, v: number, matrix: THREE.Matrix4, color: THREE.Color, born: number): void {
+    const i = clamp(Math.floor(((u + HALF) / (HALF * 2)) * BLOCKS_U), 0, BLOCKS_U - 1);
+    const j = clamp(Math.floor((v / V_BACK) * BLOCKS_V), 0, BLOCKS_V - 1);
+    const block = this.blocks[j * BLOCKS_U + i];
+    if (block.count >= this.most) return;
+    const { mesh } = block;
+    const k = block.count;
+    mesh.setMatrixAt(k, matrix);
+    mesh.setColorAt(k, color);
+    block.born.setX(k, born);
+    mesh.instanceMatrix.addUpdateRange(k * 16, 16);
+    block.born.addUpdateRange(k, 1);
+    mesh.instanceMatrix.needsUpdate = true;
+    block.born.needsUpdate = true;
+    if (mesh.instanceColor) { mesh.instanceColor.addUpdateRange(k * 3, 3); mesh.instanceColor.needsUpdate = true; }
+    block.count = k + 1;
+    mesh.count = block.count;
+  }
+}
+
 export class Moss {
   readonly texture: THREE.DataTexture;
   /** Patches grown so far, and the share of the reachable wall they make. */
@@ -51,49 +108,26 @@ export class Moss {
   private sinceUpload = 0;
   private edge: number[] = [];
 
-  private tufts: THREE.InstancedMesh;
-  private tuftBorn: THREE.InstancedBufferAttribute;
-  private tuftCount = 0;
-  private cushions: THREE.InstancedMesh;
-  private cushionBorn: THREE.InstancedBufferAttribute;
-  private cushionCount = 0;
+  private tufts: Patches;
+  private cushions: Patches;
   private frame = makeFrame();
   private matrix = new THREE.Matrix4();
   private turn = new THREE.Quaternion();
   private size = new THREE.Vector3();
   private tint = new THREE.Color();
 
-  constructor(kit: Kit, scene: THREE.Scene, pile: Surface, private uniforms: MossUniforms) {
+  constructor(private kit: Kit, scene: THREE.Scene, pile: Surface, private uniforms: MossUniforms) {
     this.texture = new THREE.DataTexture(this.data, COLS, ROWS, THREE.RGBAFormat);
     this.texture.magFilter = THREE.LinearFilter;
     this.texture.minFilter = THREE.LinearFilter;
     this.reachable = Math.round(COLS * ((V_MAX - V_MIN) / V_BACK) * ROWS);
 
-    const share = kit.quality === 'high' ? 1 : kit.quality === 'medium' ? 0.65 : 0.36;
-    const tuftMax = Math.round(21000 * share);
     const tuftMaterial = new THREE.MeshStandardMaterial({ map: pile.map, bumpMap: pile.relief, bumpScale: 0.4, vertexColors: true, side: THREE.DoubleSide, roughness: 0.82, envMapIntensity: 0.7 });
     growing(tuftMaterial, uniforms, 4, 0.12);
-    const star = starGeometry();
-    this.tufts = new THREE.InstancedMesh(star, tuftMaterial, tuftMax);
-    this.tuftBorn = new THREE.InstancedBufferAttribute(new Float32Array(tuftMax), 1);
-    star.setAttribute('aBorn', this.tuftBorn);
-
-    const cushionMax = Math.round(1500 * share);
+    this.tufts = new Patches(scene, starGeometry(), tuftMaterial, BLOCK_CELLS, false);
     const cushionMaterial = new THREE.MeshStandardMaterial({ map: pile.map, bumpMap: pile.relief, bumpScale: 5, roughness: 0.92, envMapIntensity: 0.6 });
     growing(cushionMaterial, uniforms, 9, 0);
-    const dome = cushionGeometry();
-    this.cushions = new THREE.InstancedMesh(dome, cushionMaterial, cushionMax);
-    this.cushionBorn = new THREE.InstancedBufferAttribute(new Float32Array(cushionMax), 1);
-    dome.setAttribute('aBorn', this.cushionBorn);
-    this.tufts.setColorAt(0, this.tint.set(0xffffff));
-    this.cushions.setColorAt(0, this.tint);
-    for (const mesh of [this.tufts, this.cushions]) {
-      mesh.frustumCulled = false;
-      mesh.receiveShadow = true;
-      mesh.count = 0;
-      scene.add(mesh);
-    }
-    this.cushions.castShadow = true;
+    this.cushions = new Patches(scene, cushionGeometry(), cushionMaterial, 170, true);
   }
 
   clear(): void {
@@ -102,10 +136,8 @@ export class Moss {
     this.silver.fill(0);
     this.edge.length = 0;
     this.grown = 0;
-    this.tuftCount = 0;
-    this.cushionCount = 0;
-    this.tufts.count = 0;
-    this.cushions.count = 0;
+    this.tufts.clear();
+    this.cushions.clear();
     this.dirty = true;
   }
 
@@ -185,45 +217,29 @@ export class Moss {
     if (k >= 0) { this.silver[k] = 1; this.dirty = true; }
   }
 
+  /** The share of patches that carry a tuft, which is fewer on the lower settings but as even. */
+  private get thick(): number { return this.kit.quality === 'high' ? 1 : this.kit.quality === 'medium' ? 0.7 : 0.42; }
+
   private plant(u: number, v: number): void {
     const now = this.uniforms.uTime.value;
     const place = this.frame;
     const lush = noise(u * 0.5 + 12, v * 0.5 + 40);
-    if (this.tuftCount < this.tufts.instanceMatrix.count) {
+    if (Math.random() < this.thick) {
       const pu = u + (Math.random() - 0.5) * CELL_U * 1.5;
       const pv = v + (Math.random() - 0.5) * CELL_V * 1.5;
       frameAt(pu, pv, place, false, -0.02);
       stand(place, Math.random() * Math.PI * 2, this.turn);
-      const s = mix(0.22, 0.38, lush) * (0.75 + Math.random() * 0.5);
+      const s = mix(0.22, 0.38, lush) * (0.75 + Math.random() * 0.5) * (this.thick < 0.6 ? 1.25 : 1);
       this.matrix.compose(place.position, this.turn, this.size.set(s, s * (0.8 + Math.random() * 0.5), s));
-      this.tufts.setMatrixAt(this.tuftCount, this.matrix);
-      this.tufts.setColorAt(this.tuftCount, this.tint.setHSL(0.2 + noise(u * 0.7, v * 0.7 + 9) * 0.075 + Math.random() * 0.012, 0.62, 0.36 + lush * 0.14 + Math.random() * 0.06));
-      this.tuftBorn.setX(this.tuftCount, now + Math.random() * 1.2);
-      this.tufts.instanceMatrix.addUpdateRange(this.tuftCount * 16, 16);
-      this.tuftBorn.addUpdateRange(this.tuftCount, 1);
-      this.tufts.instanceColor?.addUpdateRange(this.tuftCount * 3, 3);
-      this.tuftCount += 1;
-      this.tufts.count = this.tuftCount;
-      this.tufts.instanceMatrix.needsUpdate = true;
-      this.tuftBorn.needsUpdate = true;
-      if (this.tufts.instanceColor) this.tufts.instanceColor.needsUpdate = true;
+      this.tint.setHSL(0.2 + noise(u * 0.7, v * 0.7 + 9) * 0.075 + Math.random() * 0.012, 0.62, 0.36 + lush * 0.14 + Math.random() * 0.06);
+      this.tufts.add(u, v, this.matrix, this.tint, now + Math.random() * 1.2);
     }
-    if (this.cushionCount < this.cushions.instanceMatrix.count && Math.random() < 0.05 + lush * 0.11) {
+    if (Math.random() < (0.05 + lush * 0.11) * this.thick) {
       frameAt(u, v, place, false, -0.12);
       stand(place, Math.random() * Math.PI * 2, this.turn);
       const s = mix(0.24, 0.66, lush * lush) * (0.7 + Math.random() * 0.7);
       this.matrix.compose(place.position, this.turn, this.size.set(s, s * (0.46 + Math.random() * 0.24), s * (0.85 + Math.random() * 0.45)));
-      this.cushions.setMatrixAt(this.cushionCount, this.matrix);
-      this.cushions.setColorAt(this.cushionCount, this.tint.setHSL(0.205 + Math.random() * 0.06, 0.58, 0.24 + Math.random() * 0.12));
-      this.cushionBorn.setX(this.cushionCount, now);
-      this.cushions.instanceMatrix.addUpdateRange(this.cushionCount * 16, 16);
-      this.cushionBorn.addUpdateRange(this.cushionCount, 1);
-      this.cushions.instanceColor?.addUpdateRange(this.cushionCount * 3, 3);
-      this.cushionCount += 1;
-      this.cushions.count = this.cushionCount;
-      this.cushions.instanceMatrix.needsUpdate = true;
-      this.cushionBorn.needsUpdate = true;
-      if (this.cushions.instanceColor) this.cushions.instanceColor.needsUpdate = true;
+      this.cushions.add(u, v, this.matrix, this.tint.setHSL(0.205 + Math.random() * 0.06, 0.58, 0.24 + Math.random() * 0.12), now);
     }
   }
 
