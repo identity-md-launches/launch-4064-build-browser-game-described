@@ -109,7 +109,7 @@ export class Snail {
 
   clear(): void {
     this.u = 1.6; this.v = 1.9; this.goalU = 5.2; this.goalV = 4.6;
-    this.mood = 'wandering'; this.naps = 0; this.settled = 0; this.timer = 24; this.tucked = 0; this.heading = 0.6;
+    this.mood = 'wandering'; this.naps = 0; this.settled = 0; this.timer = 110; this.tucked = 0; this.heading = 0.6;
   }
 
   /** One step toward sleep. Returns true on the step it drops off. */
@@ -129,10 +129,11 @@ export class Snail {
 
   /**
    * `tipU`, `tipV`: where the player is, which it comes to when it is tired.
-   * `next` says where to wander after a nap. Returns 'tired' or 'woke' on the step that happens.
+   * `next` says where to wander after a nap. `bed` is the nearest grown plant, where it can put itself
+   * to sleep; `late` keeps it asleep until morning. Says what happened, on the step that it did.
    */
-  update(dt: number, clock: number, tipU: number, tipV: number, next: () => { u: number; v: number }): 'tired' | 'woke' | null {
-    let happened: 'tired' | 'woke' | null = null;
+  update(dt: number, clock: number, tipU: number, tipV: number, next: () => { u: number; v: number }, bed: { u: number; v: number } | null, late: boolean): 'tired' | 'woke' | 'slept' | null {
+    let happened: 'tired' | 'woke' | 'slept' | null = null;
     let want = 0;
     if (this.mood === 'wandering') {
       this.timer -= dt;
@@ -143,12 +144,21 @@ export class Snail {
       }
       if (this.timer <= 0) { this.mood = 'tired'; happened = 'tired'; }
     } else if (this.mood === 'tired') {
-      this.settled = Math.max(0, this.settled - dt * 0.5);
-      // It makes for the moss by itself, if there is any near enough to smell.
+      // It makes for the moss by itself, if there is any near enough to smell, or else for a grown plant.
       const away = Math.hypot(tipU - this.u, tipV - this.v);
-      if (away < 7 && away > 1.7) { this.goalU = tipU; this.goalV = tipV; want = SPEED * 0.8; }
+      const toBed = bed ? Math.hypot(bed.u - this.u, bed.v - this.v) : Infinity;
+      if (away < 7) {
+        this.settled = Math.max(0, this.settled - dt * 0.5);
+        if (away > 1.7) { this.goalU = tipU; this.goalV = tipV; want = SPEED * 0.8; }
+      } else if (bed && toBed > 1) {
+        this.settled = Math.max(0, this.settled - dt * 0.5);
+        this.goalU = bed.u; this.goalV = bed.v; want = SPEED;
+      } else if (bed) {
+        this.settled = Math.min(1, this.settled + dt / 4 + dt * 0.35);
+        if (this.settled >= 1) { this.mood = 'asleep'; this.naps += 1; this.timer = NAP; happened = 'slept'; }
+      }
     } else if (this.mood === 'asleep') {
-      this.timer -= dt;
+      if (!late) this.timer -= dt;
       if (this.timer <= 0) {
         const to = next();
         this.goalU = clamp(to.u, -U_LIMIT + 1, U_LIMIT - 1);

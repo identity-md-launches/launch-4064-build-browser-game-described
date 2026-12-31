@@ -1,47 +1,66 @@
 // Moss: a day in the life of a patch of moss on an old stone wall.
 //
-// Creep over the stone and it greens behind you. Water comes from seven drips;
-// each one reached gives the flowers another colour. Set buds whenever you
-// like, and they open when it rains. A snail goes about the wall and wants a
-// soft place to sleep. From dawn to dusk, nothing can go wrong.
+// One thing leads to the next. Drips and dew give water. Water sets buds, and
+// rain opens them. Moths go to open flowers and leave seeds. A seed set in the
+// moss grows into a fern, toadflax or harebells, which keeps the stone around it
+// wet, gives the snail a bed and lets go another seed. The snail, when it has
+// slept, leaves a seed and goes to look for something lost. In the evening
+// fireflies gather where things have grown, and their light opens the last buds.
+// The day ends at dusk whatever is done with it, and nothing can go wrong.
 //
-// This file is the rules of the day. The wall's shape is in wallshape.ts and its
-// look in wall.ts, the rest of the place in garden.ts, the light and the weather
-// in daylight.ts. The moss is moss.ts, its growing tip tip.ts.
+// This file is the rules of the day. What the player is told is in guide.ts and
+// aims.ts, the summary in ending.ts. The wall's shape is in wallshape.ts, its look
+// in wall.ts, the rest of the place in garden.ts, light and weather in daylight.ts.
 import * as THREE from 'three';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
-import { Air } from './air';
+import { Air, type Perch } from './air';
+import { Aims, hourName } from './aims';
 import { createSound } from './audio';
-import { daylight, forecast, makeDaylight, weather, type Shower } from './daylight';
+import { daylight, forecast, makeDaylight, rainbow, weather, type Shower } from './daylight';
+import { Dew } from './dew';
 import { DRIPS, Drips, type Drip, type DripEvents } from './drips';
+import { summary } from './ending';
 import { Finds } from './finds';
+import { FIREFLIES, Fireflies } from './fireflies';
 import { Flowers } from './flowers';
 import { buildGarden } from './garden';
-import { clamp, ease, seeded } from './math';
+import { Notes, control, objective } from './guide';
+import { clamp, ease, seeded, smooth } from './math';
 import { Moss } from './moss';
 import { clearOverlay, drawOverlay, type Mark } from './overlay';
+import { PLANT_DAMP, PLANTS_MOST, Plants, type Plant } from './plants';
+import { Pulses } from './pulse';
+import { Seeds } from './seeds';
 import { Snail } from './snail';
+import { Swallows } from './swallows';
 import { barkSurface, glowTexture, mossSurface, skyReflection, stoneSurface, turfSurface } from './textures';
 import { Tip } from './tip';
 import { View, makeRenderer } from './view';
 import { buildWall } from './wall';
-import { U_LIMIT, V_MAX, V_MIN, topness } from './wallshape';
+import { FACE, U_LIMIT, V_MAX, V_MIN, topness } from './wallshape';
+import { Wren } from './wren';
 
 const START = { u: -7.6, v: 4.2 };
-const SHORT_DAY = 300;
-const LONG_DAY = 600;
+/** Seconds. Just over five minutes and well inside eight, so a slow machine cannot carry a day outside them. */
+const SHORT_DAY = 306;
+const LONG_DAY = 420;
 /** Units a second with no water at all, and how much a full store adds. */
-const CREEP = 0.72;
-const CREEP_WET = 0.55;
+const CREEP = 0.66;
+const CREEP_WET = 0.42;
 /** It slips along faster over stone it has already covered. */
 const OVER_MOSS = 1.75;
 const BLOOM_REACH = 2.3;
 const BLOOM_EVERY = 0.17;
 const SHELTER_REACH = 3;
+/** When in the day the wren comes, and when the fireflies do. */
+const WREN_AT = [0.085, 0.47, 0.72];
+const EVENING = 0.78;
 const WATER_COLOR = new THREE.Color(0xcfeaf0);
 const GOLD = new THREE.Color(0xffd98a);
 const CREAM = new THREE.Color(0xfff6e4);
 const LEAF = new THREE.Color(0xc4e36a);
+const GLOW = new THREE.Color(0xd8ff7a);
+const PLANT_NAMES = { fern: 'fern', toadflax: 'toadflax', harebell: 'harebells' };
 
 function setup(kit: Kit): Game {
   const scene = new THREE.Scene();
@@ -55,22 +74,31 @@ function setup(kit: Kit): Game {
 
   const uTime = { value: 0 };
   const uWind = { value: 0.3 };
-  const live = { uTime, uWind };
+  const pulses = new Pulses();
+  const live = { uTime, uWind, uPulse: pulses.uniforms.uPulse, uPulseColor: pulses.uniforms.uPulseColor };
   const stone = stoneSurface(kit);
   const pile = mossSurface(kit);
   const turf = turfSurface(kit);
   const glow = glowTexture(kit);
   const garden = buildGarden(kit, scene, live, turf, barkSurface(kit));
   const moss = new Moss(kit, scene, pile, live);
-  const wall = { uCover: { value: moss.texture }, uWet: { value: 0 } };
+  const wall = { uCover: { value: moss.texture }, uWet: { value: 0 }, uPulse: live.uPulse, uPulseColor: live.uPulseColor };
   buildWall(kit, scene, stone, pile, wall);
   const flowers = new Flowers(kit, scene, moss, live, pile.relief);
   const drips = new Drips(scene, moss, glow, stone.relief);
+  const dew = new Dew(kit, scene, stone, START);
   const finds = new Finds(scene, stone, glow);
+  const plants = new Plants(kit, scene, moss, live, turf);
+  const seeds = new Seeds(scene, pile);
   const snail = new Snail(scene, pile, stone, moss);
+  const wren = new Wren(scene, pile);
+  const swallows = new Swallows(scene, pile);
+  const fireflies = new Fireflies(scene);
   const tip = new Tip(scene, pile);
   const air = new Air(kit, scene, pile.relief);
   const sound = createSound(kit);
+  const notes = new Notes(kit.hud);
+  const aims = new Aims();
   const render = makeRenderer(kit, scene, camera);
 
   const sun = new THREE.DirectionalLight(0xffffff, 3);
@@ -92,30 +120,44 @@ function setup(kit: Kit): Game {
   let time = 0;
   let clock = 0;
   let progress = 0;
+  let playing = false;
   let over = false;
   let u = START.u;
   let v = START.v;
   const speed = new THREE.Vector2();
   const want = new THREE.Vector2();
   const drawn = new THREE.Vector2();
-  let water = 0.6;
+  let water = 0.5;
   let bloomIn = 0;
   let passiveIn = 0;
   let creepIn = 0;
-  let dryNote = 0;
-  let hintBuds = 0;
+  let quietUntil = 0;
+  let crept = 0;
+  let drunk = 0;
+  let budsSet = 0;
+  let planted = 0;
+  let visits = 0;
+  let mothSeedAt = 0;
+  let lightIn = 0;
   let raining = false;
-  let dusk = false;
-  let shown = 0;
-  let next: Drip | null = null;
+  let hourShown = '';
+  /** Which of the day's announcements have been made. */
+  const said = new Set<string>();
+  const once = (what: string): boolean => { if (said.has(what)) return false; said.add(what); return true; };
 
   const reached = (): number => drips.list.filter((d) => d.reached).length;
-  const score = (): number => Math.round(moss.grown / 4 + reached() * 150 + flowers.opened * 6 + snail.naps * 200 + finds.count * 100);
-  const press = (input: InputState, action: string, key: string, button: string): string =>
-    (input.device === 'touch' ? `Hold ${action}` : `Hold ${input.device === 'gamepad' ? button : key}`);
+  const score = (): number => Math.round(moss.grown / 4 + reached() * 150 + flowers.opened * 5 + planted * 60 + plants.grown * 120 + snail.naps * 200 + finds.count * 100 + fireflies.following * 40 + aims.met * 250);
+  const evening = (): boolean => playing && progress > EVENING;
 
   /** Flowers take their colour from the nearest drip the moss has reached. */
   const colorHere = (): THREE.Color => drips.nearest(u, v, (d) => d.reached)?.color ?? CREAM;
+
+  /** One answer in light for anything good: a ring through the moss, sparks, and a breath from the tip. */
+  const answer = (at: THREE.Vector3, color: THREE.Color, power: number, sparks: number): void => {
+    pulses.send(at, color, power * (kit.reducedMotion ? 0.5 : 1));
+    tip.puff();
+    if (sparks > 0) air.burst(at, sparks, 1.8, 1.4, 0.14, color, 0.8);
+  };
 
   const opened = (bud: { x: number; y: number; z: number }): void => {
     sound.play('open');
@@ -125,7 +167,7 @@ function setup(kit: Kit): Game {
     land(drip) {
       const away = drip.at.distanceTo(camera.position);
       const side = clamp((drip.at.x - camera.position.x) / 14, -0.9, 0.9);
-      sound.drip(drip.note, clamp(1.25 - away / 26, 0, 1) * (over || time === 0 ? 0.35 : 1), side);
+      sound.drip(drip.note, clamp(1.25 - away / 26, 0, 1) * (playing ? 1 : 0.35), side);
       if (away < 40) air.burst(drip.at, 5, 1.5, 0.45, 0.09, WATER_COLOR, 6);
     },
   };
@@ -133,12 +175,10 @@ function setup(kit: Kit): Game {
   const reach = (drip: Drip): void => {
     drip.reached = true;
     sound.play('join');
-    tip.puff();
-    air.burst(drip.at, 34, 2.2, 1.5, 0.15, WATER_COLOR, 1.4);
+    answer(drip.at, WATER_COLOR, 1.1, 34);
     moss.spread(drip.u, drip.v, 2.4, 0.75);
-    const left = DRIPS - reached();
-    if (left === 0) kit.hud.say('That was the last of the drips. The whole wall has water now.', 6);
-    else kit.hud.say(`You drink from a drip. Flowers set near it will be ${drip.shade}.`, 5);
+    if (reached() === DRIPS) notes.say('That was the last of the drips. The whole wall has water now.', 6);
+    else notes.say(`You drink from a drip. Flowers set near it will be ${drip.shade}.`, 5);
   };
 
   /** Where the snail goes after a nap: toward something nobody has found yet. */
@@ -152,16 +192,81 @@ function setup(kit: Kit): Game {
     return best;
   };
 
+  // ---- seeds and what comes of them ------------------------------------------
+  const dropSeed = (su: number, sv: number, from: THREE.Vector3): void => {
+    seeds.send(su, sv, from, 1.8);
+    air.burst(from, 6, 0.6, 1.1, 0.08, CREAM, 0.2);
+  };
+
+  /** A moth has been to a flower. Now and then a seed comes loose. */
+  const visited = (at: Perch): void => {
+    if (!playing || progress > EVENING + 0.06 || seeds.loose > 3 || time < mothSeedAt) return;
+    mothSeedAt = time + 11;
+    dropSeed(at.u + (Math.random() - 0.5), at.v + 0.5, new THREE.Vector3(at.x, at.y + 0.3, at.z + 0.2));
+    if (once('moth')) notes.say('A moth has been to one of your flowers, and a seed has come loose.', 5);
+  };
+
+  const isDamp = (): boolean => v < 3 || drips.list.some((d) => d.reached && Math.hypot(d.u - u, d.v - v) < 4.4);
+
+  const plant = (): void => {
+    if (seeds.carried === 0) {
+      sound.play('empty');
+      tip.puff();
+      if (time > quietUntil) { quietUntil = time + 5; notes.now(seeds.loose > 0 ? 'No seed to plant yet. There is one lying nearby: creep over it.' : 'No seed to plant yet. Moths leave them where flowers are open.', 4); }
+      return;
+    }
+    if (!plants.roomAt(u, v)) {
+      sound.play('empty');
+      tip.puff();
+      if (time > quietUntil) { quietUntil = time + 4; notes.now('Something is growing here already. Creep a little further along.', 4); }
+      return;
+    }
+    const grown = plants.set(u, v, isDamp());
+    if (!grown) { sound.play('empty'); notes.now('The wall has all the plants it can hold.', 4); return; }
+    planted += 1;
+    seeds.sow(tip.frame.position);
+    sound.play('plant');
+    answer(tip.frame.position, LEAF, 1, 16);
+    moss.spread(u, v, 1.9, 1);
+    if (planted === 1) notes.now(grown.kind === 'fern' ? 'Planted. The stone is damp here, so this will be a fern.' : grown.kind === 'harebell' ? 'Planted. Up in the light on the top, this will be harebells.' : 'Planted. On the dry face, this will be toadflax. It hangs.', 6);
+    else if (planted === 2) notes.say(`This one will be ${grown.kind === 'fern' ? 'a fern' : PLANT_NAMES[grown.kind]}. Stay close, and it drinks from you and grows faster.`, 5);
+    else if (planted === 3) notes.say('Where you plant decides what comes up: damp stone, dry stone or the top of the wall.', 5);
+  };
+
+  /** Rain, wet stone and the moss's own water all bring a plant on. */
+  const helped = (p: Plant): number => {
+    const close = Math.hypot(p.u - u, p.v - v) < 2.2 && water > 0.05;
+    return (1 + weather(progress, showers).rain * 1.4 + (p.kind === 'fern' ? 0.25 : 0) + (close ? 1.6 : 0)) * (playing ? 1 : 0);
+  };
+  const grew = (p: Plant): void => {
+    sound.play('grown');
+    pulses.send(p.at, LEAF, 1);
+    air.burst(p.at, 26, 1.5, 1.7, 0.13, p.kind === 'harebell' ? new THREE.Color(0xb9c0ff) : LEAF, 0.4);
+    moss.spread(p.u, p.v, 3, 1);
+    if (plants.grown === 1) notes.say(`The ${PLANT_NAMES[p.kind]} ${p.kind === 'harebell' ? 'are' : 'is'} full grown. The stone around stays wet now, and the snail may sleep there.`, 6, 20);
+    else notes.say(p.kind === 'fern' ? 'A fern has opened.' : p.kind === 'toadflax' ? 'Toadflax hangs in flower.' : 'The harebells are out.', 4);
+  };
+  const letGo = (p: Plant): void => {
+    if (!playing || progress > EVENING + 0.06) return;
+    dropSeed(p.u + (Math.random() < 0.5 ? -2.4 : 2.4), p.v + (Math.random() - 0.3) * 2, p.at);
+  };
+
+  const joined = (at: THREE.Vector3): void => {
+    sound.play('firefly');
+    answer(at, GLOW, 0.55, 9);
+    if (fireflies.following === 1) notes.say('It comes along with you. Buds that are still closed open in its light.', 5);
+  };
+
   /** Everything that lives whether or not a day is being played. */
   const animate = (dt: number): void => {
     clock += dt;
     uTime.value = clock;
-    const sky1 = weather(progress, showers);
-    daylight(progress, sky1.cloud, day);
-    uWind.value += (0.25 + sky1.rain * 0.5 + Math.sin(clock * 0.21) * 0.15 - uWind.value) * ease(1, dt);
-    wall.uWet.value += (sky1.rain - wall.uWet.value) * ease(sky1.rain > wall.uWet.value ? 0.7 : 0.09, dt);
+    const now = weather(progress, showers);
+    daylight(progress, now.cloud, day);
+    uWind.value += (0.25 + now.rain * 0.5 + Math.sin(clock * 0.21) * 0.15 - uWind.value) * ease(1, dt);
+    wall.uWet.value += (now.rain - wall.uWet.value) * ease(now.rain > wall.uWet.value ? 0.7 : 0.09, dt);
     haze.color.copy(day.horizon).lerp(day.zenith, 0.22);
-    haze.density = 0.0036 + sky1.cloud * 0.0035 + (1 - Math.min(1, progress * 7)) * 0.0045 + day.night * 0.002;
+    haze.density = 0.0036 + now.cloud * 0.0035 + (1 - Math.min(1, progress * 7)) * 0.0075 + day.night * 0.002;
     sun.color.copy(day.sunColor);
     sun.intensity = day.sunPower;
     sun.target.position.copy(tip.frame.position);
@@ -169,27 +274,39 @@ function setup(kit: Kit): Game {
     sky.color.copy(day.zenith).lerp(day.horizon, 0.45);
     sky.groundColor.copy(day.bounce);
     sky.intensity = day.fill * 1.25;
-    scene.environmentIntensity = 0.42 * (0.35 + 0.65 * (1 - day.night)) * (1 - sky1.cloud * 0.25);
+    scene.environmentIntensity = 0.42 * (0.3 + 0.7 * (1 - day.night)) * (1 - now.cloud * 0.25);
 
-    tip.update(dt, clock, u, v, speed.x, speed.y, water, Math.max(day.night, sky1.cloud * 0.25));
-    drips.update(dt, clock, sky1.rain, landing);
+    pulses.update(dt);
+    tip.update(dt, clock, u, v, speed.x, speed.y, water, Math.max(day.night, now.cloud * 0.25));
+    drips.update(dt, clock, now.rain, landing);
+    dew.update(dt, progress);
     finds.update(dt, clock);
-    flowers.update(dt, sky1.rain, opened);
+    flowers.update(dt, now.rain, opened);
+    plants.update(dt, helped, grew, letGo);
+    seeds.update(dt, clock, tip.frame);
     moss.update(dt);
-    garden.update(dt, clock, day, sky1.cloud, camera);
+    garden.update(day, now.cloud, rainbow(progress, showers), camera);
+    swallows.update(dt, clock, progress > 0.24 && progress < 0.93 && now.cloud < 0.4);
     kit.renderer.getDrawingBufferSize(drawn);
-    air.update(dt, clock, sky1.rain, (1 - sky1.cloud) * (1 - day.night * 0.8), day.sunColor, camera, drawn.y, flowers.opened, () => flowers.anyOpen());
+    fireflies.update(dt, clock, tip.frame, playing ? 2.5 : 0, drawn.y, camera.fov, joined);
+    air.update(dt, clock, now.rain, (1 - now.cloud) * (1 - day.night * 0.8), day.sunColor, camera, drawn.y, day.night > 0.6 ? 0 : flowers.opened, () => flowers.anyOpen(u, v), visited);
     sound.update(dt, {
-      day: progress, rain: sky1.rain, creep: clamp(speed.length(), 0, 1),
-      life: clamp(reached() / DRIPS * 0.6 + flowers.opened / 500, 0, 1), asleep: snail.mood === 'asleep',
+      day: progress, rain: now.rain, creep: clamp(speed.length(), 0, 1),
+      life: clamp(reached() / DRIPS * 0.4 + flowers.opened / 600 + plants.grown * 0.06, 0, 1), asleep: snail.mood === 'asleep',
     });
+    if (wren.update(dt, clock) === 'sang') sound.play('wren');
   };
 
   const snailSteps = (dt: number): void => {
-    const what = snail.update(dt, clock, u, v, wander);
-    if (over || time === 0) return;
-    if (what === 'tired') kit.hud.say('The snail is tired. It would like somewhere soft to sleep.', 5);
-    else if (what === 'woke') { sound.play('wake'); kit.hud.say('The snail wakes, thanks you, and sets off to look at something.', 5); }
+    const what = snail.update(dt, clock, u, v, wander, plants.nearestGrown(snail.u, snail.v, 12), progress > 0.86 || over);
+    if (!playing || what === null) return;
+    if (what === 'tired') notes.say('The snail is tired. It would like somewhere soft to sleep.', 5, 14);
+    else if (what === 'slept') { sound.play('tuck'); pulses.send(snail.position, LEAF, 0.8); notes.say('The snail has found your plant by itself, and gone to sleep under it.', 5); }
+    else {
+      sound.play('wake');
+      if (progress < EVENING) dropSeed(snail.u + 0.6, snail.v + 0.7, snail.position);
+      notes.say(finds.count < finds.list.length ? 'The snail wakes, leaves you a seed, and goes to look for something lost.' : 'The snail wakes, leaves you a seed, and sets off along the wall.', 5);
+    }
   };
 
   /** A little moss for the title screen to show. The day itself starts from almost none. */
@@ -198,6 +315,38 @@ function setup(kit: Kit): Game {
     const shades = [CREAM, new THREE.Color(0xffb3cf), new THREE.Color(0xffe07a)];
     for (let i = 0; i < 46; i += 1) flowers.setBud(START.u + 1.2, START.v + 1.2, 4.4, shades[i % 3]);
     flowers.openNear(START.u, START.v, 9, () => undefined);
+    plants.set(START.u + 2.6, START.v + 1.2, true, 1);
+    plants.set(START.u - 2.5, START.v + 2.4, false, 1);
+  };
+
+  /** What is said at the hours, and what comes and goes with them. */
+  const hours = (input: InputState, rain: number, cloud: number): void => {
+    if (time > 0.3 && once('dawn')) notes.now('Dawn. Creep along the stone, and it turns green behind you.', 5);
+    if (time > 9 && once('dew')) notes.say('The beads on the stone are dew. Creep through them to drink.', 5);
+    if (time > 19 && reached() === 0 && once('drip')) notes.say('More water comes out of the wall in places. Grow toward the drips.', 5);
+    if (time > 40 && budsSet < 5 && rain < 0.1 && once('buds')) notes.say(`Hold ${control(input, 'bloom')} to set buds in the moss, ready for rain.`, 6);
+    if (time > 60 && once('aims')) notes.say('The numbers are small aims for the day. Take up any you like.', 6, 20);
+    if (visits < WREN_AT.length && progress > WREN_AT[visits] && rain < 0.1) {
+      visits += 1;
+      const side = u > U_LIMIT - 5 ? -1 : 1;
+      wren.visit(u + side * 2.7, v > FACE - 1 ? v + 0.8 : Math.min(v + 1.3, FACE - 1.6));
+    }
+    if (cloud > 0.5 && rain < 0.1 && !raining && once(progress < 0.5 ? 'cloud1' : 'cloud2')) {
+      notes.say(flowers.waiting > 12 ? 'The sky is clouding over. Your buds will open when it rains.' : `The sky is clouding over. Hold ${control(input, 'bloom')} now, and the rain will open what you set.`, 6);
+    }
+    if (rain > 0.2 && !raining) {
+      raining = true;
+      notes.now(flowers.waiting > 0 ? 'Rain. The buds are opening.' : `Rain. Hold ${control(input, 'bloom')}, and flowers open at once.`, 5);
+    } else if (rain < 0.05 && raining) {
+      raining = false;
+      if (progress > 0.6 && once('bow')) notes.now(`The rain is over, and there is a rainbow. Hold ${control(input, 'gaze')} to see it.`, 6);
+    }
+    if (progress > EVENING && once('evening')) {
+      fireflies.comeOut(plants.list, u, v);
+      sound.play('dusk');
+      notes.say(plants.list.length > 0 ? 'Evening. Fireflies come out where things have grown. Go up to one, and it follows.' : 'Evening. Fireflies are coming out along the wall. Go up to one, and it follows.', 6, 16);
+    }
+    if (progress > 0.945 && once('dusk')) { sound.play('dusk'); notes.now('The light is going. Settle wherever you are.', 6); }
   };
 
   const game: Game = {
@@ -207,10 +356,13 @@ function setup(kit: Kit): Game {
     start(options: RunOptions) {
       length = options.day === 'long' ? LONG_DAY : SHORT_DAY;
       showers = forecast(Math.random);
-      time = 0; progress = 0; over = false; raining = false; dusk = false; shown = 0;
-      u = START.u; v = START.v; speed.set(0, 0); water = 0.6;
-      bloomIn = 0; passiveIn = 0; creepIn = 0; dryNote = 0; hintBuds = 26; next = null;
+      time = 0; progress = 0; over = false; playing = true; raining = false;
+      u = START.u; v = START.v; speed.set(0, 0); water = 0.5;
+      bloomIn = 0; passiveIn = 0; creepIn = 0; quietUntil = 0;
+      crept = 0; drunk = 0; budsSet = 0; planted = 0; visits = 0; mothSeedAt = 0; lightIn = 0; hourShown = '';
+      said.clear();
       moss.clear(); flowers.clear(); drips.clear(); finds.clear(); snail.clear(); air.clear();
+      dew.clear(); plants.clear(); seeds.clear(); wren.clear(); fireflies.clear(); pulses.clear(); aims.clear(); notes.clear();
       wall.uWet.value = 0;
       moss.spread(u, v, 1.5, 1);
       view.back = 0;
@@ -221,7 +373,7 @@ function setup(kit: Kit): Game {
     update(dt: number, input: InputState) {
       time += dt;
       progress = clamp(time / length, 0, 1);
-      const { rain } = weather(progress, showers);
+      const { rain, cloud } = weather(progress, showers);
 
       // ---- creeping -----------------------------------------------------------
       view.turn(input.look.x, input.look.y, v);
@@ -231,46 +383,67 @@ function setup(kit: Kit): Game {
       speed.lerp(want, ease(5, dt));
       u = clamp(u + speed.x * dt, -U_LIMIT, U_LIMIT);
       v = clamp(v + speed.y * dt, V_MIN, V_MAX);
+      crept += speed.length() * dt;
       const fresh = moss.spread(u, v, 0.95 + water * 0.5, dt * (speed.length() > 0.15 ? 2.6 : 0.7));
       if (fresh > 0 && Math.random() < 0.25) air.spark(tip.frame.position.x + (Math.random() - 0.5), tip.frame.position.y + 0.3, tip.frame.position.z + 0.4, (Math.random() - 0.5) * 0.6, 0.6, 0.4, 1, 0.07, LEAF, 0.3, 0.6);
       creepIn -= dt;
       if (creepIn <= 0) { creepIn = 0.5; moss.creep(rain > 0.2 ? 5 : 2); }
 
       // ---- water --------------------------------------------------------------
-      let atDrip = false;
+      let source = false;
       for (const drip of drips.list) {
         const away = Math.hypot(drip.u - u, drip.v - v);
-        if (!drip.reached && (away < 1.15 || moss.coverAt(drip.u, drip.v) > 0.75)) reach(drip);
-        if (drip.reached && away < 2.4) atDrip = true;
+        if (!drip.reached && (away < 1.5 || moss.coverAt(drip.u, drip.v) > 0.75)) reach(drip);
+        if (drip.reached && away < 2.4) source = true;
       }
-      water = clamp(water - fresh * 0.0011 + dt * (0.008 + rain * 0.12 + (atDrip ? 0.3 : 0)), 0, 1);
+      if (plants.nearestGrown(u, v, PLANT_DAMP)) source = true;
+      dew.drink(u, v, 1.25, (at, size) => {
+        drunk += 1;
+        if (time > 5.5 && once('dew')) notes.say('Dew. Each bead on the stone is a sip of water.', 5);
+        water = Math.min(1, water + 0.012 + size * 0.02);
+        sound.play('dew');
+        air.burst(at, 4, 0.9, 0.6, 0.08, WATER_COLOR, 1.5);
+        if (drunk % 4 === 0) pulses.send(at, WATER_COLOR, 0.3);
+      });
+      const feeding = plants.list.some((p) => p.growth < 1 && Math.hypot(p.u - u, p.v - v) < 2.2);
+      water = clamp(water - fresh * 0.0011 + dt * (0.005 + rain * 0.12 + (source ? 0.24 : 0) - (feeding ? 0.02 : 0)), 0, 1);
 
       // ---- buds and flowers -----------------------------------------------------
       bloomIn -= dt;
       if (input.held('primary') && bloomIn <= 0) {
         bloomIn = BLOOM_EVERY;
-        if (rain > 0.2) {
-          const bud = flowers.setBud(u, v, BLOOM_REACH, colorHere());
-          if (bud) flowers.openNear(bud.u, bud.v, 0.5, opened);
-          else flowers.openNear(u, v, BLOOM_REACH, opened);
-        } else if (water > 0.02) {
-          const bud = flowers.setBud(u, v, BLOOM_REACH, colorHere());
-          if (bud) {
+        const wet = rain > 0.2;
+        const bud = wet || water > 0.02 ? flowers.setBud(u, v, BLOOM_REACH, colorHere()) : null;
+        if (bud) {
+          budsSet += 1;
+          air.spark(bud.x, bud.y + 0.15, bud.z + 0.1, 0, 0.45, 0.25, 0.8, 0.1, LEAF, 0.2, 0.8);
+          if (wet) flowers.openNear(bud.u, bud.v, 0.5, opened);
+          else {
             water = Math.max(0, water - 0.012);
             sound.play('bud');
-            if (hintBuds > -1e6) { hintBuds = -1e7; kit.hud.say('Buds. They will open when the rain comes.', 5); }
+            if (once('buds')) notes.say('Buds. They will open when the rain comes.', 5);
           }
-        } else if (time > dryNote) {
-          dryNote = time + 7;
+        } else if (wet) {
+          flowers.openNear(u, v, BLOOM_REACH, opened);
+        } else if (time > quietUntil) {
+          quietUntil = time + 7;
           sound.play('empty');
-          kit.hud.say('No water left for buds. Rest by a drip, or wait for rain.', 4);
+          notes.say(water > 0.02 ? 'No room for more buds here. Creep on a little.' : 'No water left for buds. Rest by a drip, or wait for rain.', 4, 1);
         }
-        if (input.pressed('primary')) tip.puff();
       }
+      if (input.pressed('primary')) { tip.puff(); pulses.send(tip.frame.position, LEAF, 0.35); }
       if (rain > 0.3) {
         passiveIn -= dt;
-        if (passiveIn <= 0) { passiveIn = 0.8; flowers.setBud(u, v, 7, colorHere()); }
+        if (passiveIn <= 0) { passiveIn = 1.3; flowers.setBud(u, v, 7, colorHere()); }
       }
+
+      // ---- seeds and plants -------------------------------------------------------
+      seeds.gather(u, v, 1.45, (at) => {
+        sound.play('seed');
+        answer(at, CREAM, 0.6, 12);
+        if (once('gathered')) notes.now(`A seed. ${input.device === 'touch' ? 'Tap' : 'Press'} ${control(input, 'plant')} to plant it, anywhere you have made green.`, 6);
+      });
+      if (input.pressed('jump')) plant();
 
       // ---- the snail --------------------------------------------------------------
       const snailAway = Math.hypot(snail.u - u, snail.v - v);
@@ -278,13 +451,21 @@ function setup(kit: Kit): Game {
       if (input.held('use') && canShelter) {
         if (snail.shelter(dt)) {
           sound.play('tuck');
-          tip.puff();
           moss.spread(snail.u, snail.v, 1.7, 1);
-          air.burst(snail.position, 18, 1.2, 1.6, 0.13, LEAF, 0.4);
-          kit.hud.say(snail.naps === 1 ? 'The moss closes over the snail, and it sleeps.' : 'The snail is asleep again, warm and damp.', 5);
+          answer(snail.position, LEAF, 1, 18);
+          notes.now(snail.naps === 1 ? 'The moss closes over the snail, and it sleeps.' : 'The snail is asleep again, warm and damp.', 5);
         }
       } else {
         snail.release();
+        if (input.pressed('use')) {
+          tip.puff();
+          pulses.send(tip.frame.position, LEAF, 0.35);
+          if (time > quietUntil) {
+            quietUntil = time + 4;
+            sound.play('empty');
+            notes.now(snail.mood === 'asleep' ? 'Hush. The snail is asleep.' : 'The snail is too far off. Creep closer to give it shelter.', 4);
+          }
+        }
       }
       snailSteps(dt);
 
@@ -293,71 +474,76 @@ function setup(kit: Kit): Game {
         if (find.found || Math.hypot(find.u - u, find.v - v) > 1.35) continue;
         find.found = true;
         sound.play('found');
-        tip.puff();
-        air.burst(find.at, 22, 1.7, 1.4, 0.14, GOLD, 0.8);
-        kit.hud.say(find.line, 5);
+        answer(find.at, GOLD, 0.9, 22);
+        notes.now(find.line, 5);
       }
 
       // ---- the hours ------------------------------------------------------------------
-      if (rain > 0.2 && !raining) {
-        raining = true;
-        kit.hud.say(flowers.waiting > 0 ? 'Rain. The buds are opening.' : `Rain. ${press(input, 'Bloom', 'the left mouse button', 'the right trigger')} and flowers will open.`, 6);
-      } else if (rain < 0.05 && raining) {
-        raining = false;
+      hours(input, rain, cloud);
+      if (fireflies.following > 0) {
+        lightIn -= dt;
+        if (lightIn <= 0) { lightIn = 0.5; flowers.openNearest(u, v, 2.4 + fireflies.following * 0.12, opened); }
       }
-      if (time > 1 && shown === 0) { shown = 1; kit.hud.say('Dawn. Creep along the stone, and it turns green behind you.', 6); }
-      if (time > 11 && shown === 1) { shown = 2; if (reached() === 0) kit.hud.say('Water comes out of the wall in places. Grow toward the drips.', 6); }
-      if (hintBuds > 0 && time > hintBuds && rain < 0.1) { hintBuds = 0; kit.hud.say(`${press(input, 'Bloom', 'the left mouse button', 'the right trigger')} to set buds in the moss, ready for rain.`, 6); }
-      if (progress > 0.93 && !dusk) { dusk = true; sound.play('dusk'); kit.hud.say('The light is going. Settle wherever you are.', 7); }
 
-      const gaze = input.held('secondary') || progress > 0.975;
-      view.back += ((gaze ? 1 : 0) - view.back) * ease(progress > 0.975 ? 0.8 : 2.6, dt);
+      const gaze = input.held('secondary') || progress > 0.97;
+      view.back += ((gaze ? 1 : 0) - view.back) * ease(progress > 0.97 ? 0.75 : 2.6, dt);
+      const perched = wren.about;
       animate(dt);
+      if (wren.about && !perched) {
+        dropSeed(wren.u - 0.9, wren.v - 0.9, wren.position);
+        notes.say(visits === 1 ? 'A wren. It has let a seed fall beside you.' : 'The wren is back, with another seed.', 5);
+      }
       view.place(dt, tip.frame, v, false);
 
       // ---- what the player is told ------------------------------------------------------
       const hud = kit.hud;
       const wantsBed = snail.mood === 'tired' || snail.mood === 'settling';
-      next = drips.nearest(u, v, (d) => !d.reached);
-      if (wantsBed && canShelter) hud.objective(input.device === 'touch' ? 'Hold Shelter for the snail' : `${press(input, 'Shelter', 'E', 'X')} to shelter the snail`);
-      else if (rain > 0.2) hud.objective('Bloom while it rains');
-      else if (wantsBed && snailAway < 14) hud.objective('Find the tired snail');
-      else if (next) hud.objective('Grow to the next drip');
-      else hud.objective('Green the wall until dusk');
+      const next = drips.nearest(u, v, (d) => !d.reached);
+      const seed = seeds.nearest(u, v, 11);
+      const flies = evening();
+      const leads = snail.mood === 'wandering' && snail.naps > 0 && finds.count < finds.list.length;
+      for (const aim of aims.update({ drips: reached(), flowers: flowers.opened, plants: planted, naps: snail.naps, fireflies: fireflies.following }, hud)) {
+        sound.play('aim');
+        answer(tip.frame.position, GOLD, 1.4, 30);
+        notes.say(aims.met === aims.list.length ? 'That is every aim for the day. The rest of it is yours.' : aim.line, 5, 16);
+      }
+      hud.objective(objective({
+        progress, time, rain, crept, dew: drunk, buds: budsSet, drips: reached(), dripsLeft: DRIPS - reached(),
+        dripsMet: aims.isMet('drips'), flowersMet: aims.isMet('flowers'), plantsMet: aims.isMet('plants'),
+        carried: seeds.carried, seedNear: seed !== null, canPlant: plants.roomAt(u, v) && plants.list.length < PLANTS_MOST,
+        snailWants: wantsBed, snailInReach: canShelter, snailNear: snailAway < 14, snailLeads: leads && progress < 0.8,
+        fireflies: flies && fireflies.following < FIREFLIES, firefliesMet: aims.isMet('fireflies'), canLight: fireflies.following > 0 && flowers.waiting > 0,
+      }, input));
       hud.meter('water', 'Water', water);
-      hud.meter('day', 'Day', progress);
-      hud.counter('drips', 'Drips', `${reached()}/${DRIPS}`);
-      hud.counter('flowers', 'Flowers', String(flowers.opened));
-      hud.counter('naps', 'Snail naps', String(snail.naps));
+      const hourNow = hourName(progress);
+      if (hourNow !== hourShown) { hourShown = hourNow; hud.meter('day', '', null); }
+      hud.meter('day', hourNow, progress);
+      notes.update(dt);
 
       const marks: Mark[] = [];
       const fade = 1 - view.back;
-      if (next) marks.push({ at: next.at, kind: 'drip', strength: fade * clamp((Math.hypot(next.u - u, next.v - v) - 1.6) / 2, 0, 0.9) });
-      if (wantsBed && snail.mood !== 'settling') marks.push({ at: snail.position, kind: 'snail', strength: fade * 0.95 });
+      const bead = drunk < 4 && crept > 1.6 ? dew.nearest(u, v) : null;
+      if (bead && progress < 0.14) marks.push({ at: bead, kind: 'drip', strength: fade * 0.75 });
+      else if (next && !flies) marks.push({ at: next.at, kind: 'drip', strength: fade * clamp((Math.hypot(next.u - u, next.v - v) - 1.5) / 1.2, 0, 0.9) });
+      if (((wantsBed && snail.mood !== 'settling') || leads) && !flies) marks.push({ at: snail.position, kind: 'snail', strength: fade * 0.95 });
+      if (seed && !flies) marks.push({ at: seed.at, kind: 'seed', strength: fade * 0.95 });
+      const fly = flies && !aims.isMet('fireflies') ? fireflies.nearest(tip.frame.position) : null;
+      if (fly) marks.push({ at: fly, kind: 'firefly', strength: fade * 0.85 * smooth(2, 4, fly.distanceTo(tip.frame.position)) });
       drawOverlay(hud.canvas, hud.layout(), camera, marks, snail.mood === 'settling' ? { at: snail.position, part: snail.settled } : null, clock, kit.reducedMotion);
 
       if (progress >= 1 && !over) {
         over = true;
-        const drunk = reached();
-        const share = Math.round(moss.share * 100);
-        kit.end({
-          won: true,
-          title: drunk === DRIPS ? 'Green from end to end' : flowers.opened > 150 ? 'A wall in flower' : snail.naps > 2 ? 'Good company' : 'A quiet day',
-          reason: snail.mood === 'asleep'
-            ? 'The sun is down, the stone is still warm, and the snail is asleep in the moss.'
-            : 'The sun is down and the stone is still warm. The moss holds on to the last of the day.',
-          results: [
-            { label: 'Wall covered', value: `${share}%` },
-            { label: 'Drips reached', value: `${drunk} of ${DRIPS}` },
-            { label: 'Flowers opened', value: String(flowers.opened) },
-            { label: 'Snail naps', value: String(snail.naps) },
-            { label: 'Lost things found', value: `${finds.count} of ${finds.list.length}` },
-          ],
-        });
+        playing = false;
+        notes.clear();
+        kit.end(summary({
+          aimsMet: aims.met, aims: aims.list.length, share: moss.share, flowers: flowers.opened, planted, grown: plants.grown, naps: snail.naps,
+          drips: reached(), dripsAll: DRIPS, finds: finds.count, findsAll: finds.list.length, fireflies: fireflies.following, snailAsleep: snail.mood === 'asleep',
+        }));
       }
     },
     idle(dt: number) {
       // The title and the end of the day: the garden goes on, seen from further off.
+      playing = false;
       const drift = kit.reducedMotion ? 0 : Math.sin(clock * 0.07);
       speed.multiplyScalar(1 - ease(3, dt));
       view.yaw += ((over ? 0.1 : -0.5) + drift * 0.22 - view.yaw) * ease(0.5, dt);
@@ -376,6 +562,7 @@ function setup(kit: Kit): Game {
         health: 1,
         stats: {
           covered: moss.grown, drips: reached(), flowers: flowers.opened, buds: flowers.waiting, naps: snail.naps, finds: finds.count,
+          dew: drunk, seeds: seeds.carried, loose: seeds.loose, plants: planted, grown: plants.grown, fireflies: fireflies.following, aims: aims.met,
           water: Math.round(water * 100) / 100, along: Math.round(u * 10) / 10, height: Math.round(v * 10) / 10, onTop: topness(v) > 0.9 ? 1 : 0,
         },
       };
@@ -400,11 +587,11 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Moss',
   tagline: 'One slow day on an old stone wall',
-  briefing: 'You are a patch of moss. Creep over the stone to find the drips, open flowers in the rain, and give a tired snail somewhere soft to sleep. The day lasts from dawn to dusk, and nothing can go wrong.',
+  briefing: 'You are a patch of moss. Creep to the drips, bloom in the rain, plant the seeds you are given, and shelter a tired snail. The day runs from dawn to dusk. Nothing hurries you, and nothing can go wrong.',
   theme: { accent: '#a9cf4f', ink: '#f3f3e6', surface: '#141c12' },
-  actions: { primary: 'Bloom', secondary: 'Gaze', use: 'Shelter' },
+  actions: { primary: 'Bloom', secondary: 'Gaze', jump: 'Plant', use: 'Shelter' },
   options: [
-    { id: 'day', label: 'Day length', choices: [{ id: 'short', label: '5 minutes' }, { id: 'long', label: '10 minutes' }] },
+    { id: 'day', label: 'Day length', choices: [{ id: 'short', label: '5 minutes' }, { id: 'long', label: '7 minutes' }] },
   ],
   setup,
 };

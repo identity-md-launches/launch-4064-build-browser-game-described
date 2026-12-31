@@ -155,14 +155,31 @@ export class Flowers {
     }
   }
 
-  /** An open flower chosen at random, for something to fly to. */
-  anyOpen(): Bud | null {
-    if (this.opened === 0) return null;
-    for (let i = 0; i < 8; i += 1) {
-      const bud = this.buds[Math.floor(Math.random() * this.buds.length)];
-      if (bud.open) return bud;
+  /** Opens the one closed bud nearest to (u, v), if there is one within reach. */
+  openNearest(u: number, v: number, radius: number, each: (bud: Bud) => void): boolean {
+    let best = -1;
+    let near = radius;
+    for (let s = 0; s < this.closed.length; s += 1) {
+      const bud = this.buds[this.closed[s]];
+      const d = Math.hypot(bud.u - u, bud.v - v);
+      if (d < near) { near = d; best = s; }
     }
-    return null;
+    if (best < 0) return false;
+    each(this.openOne(best));
+    return true;
+  }
+
+  /** An open flower for something to fly to: chosen at random, but sooner one near (u, v). */
+  anyOpen(u: number, v: number): Bud | null {
+    if (this.opened === 0) return null;
+    let best: Bud | null = null;
+    let near = Infinity;
+    for (let i = 0; i < 9; i += 1) {
+      const bud = this.buds[Math.floor(Math.random() * this.buds.length)];
+      const d = Math.hypot(bud.u - u, bud.v - v) + Math.random() * 6;
+      if (bud.open && d < near) { near = d; best = bud; }
+    }
+    return best;
   }
 }
 

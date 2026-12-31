@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import { clamp, mix, noise, smooth } from './math';
+import { PULSE_GLSL, type PulseUniforms } from './pulse';
 import type { Surface } from './textures';
 import { HALF, V_BACK, V_MAX, V_MIN, frameAt, makeFrame, stand } from './wallshape';
 
@@ -13,7 +14,7 @@ const CELL_V = V_BACK / ROWS;
 /** Thick enough to count as moss. */
 const GROWN = 0.35;
 
-export interface MossUniforms { uTime: { value: number }; uWind: { value: number } }
+export interface MossUniforms extends PulseUniforms { uTime: { value: number }; uWind: { value: number } }
 
 /** Scales each instance up from nothing after its own `aBorn`, and lets it nod. */
 export function growing(material: THREE.MeshStandardMaterial, uniforms: MossUniforms, seconds: number, nod: number): void {
@@ -22,11 +23,16 @@ export function growing(material: THREE.MeshStandardMaterial, uniforms: MossUnif
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uWind = uniforms.uWind;
-    shader.vertexShader = `uniform float uTime;\nuniform float uWind;\nattribute float aBorn;\n${shader.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
+    shader.uniforms.uPulse = uniforms.uPulse;
+    shader.uniforms.uPulseColor = uniforms.uPulseColor;
+    shader.vertexShader = `uniform float uTime;\nuniform float uWind;\nattribute float aBorn;\n${PULSE_GLSL}\n${shader.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
   float age = clamp((uTime - aBorn) * ${pace}, 0.0, 1.0);
   transformed *= 1.0 - pow(1.0 - age, 3.0);
   float nodding = sin(uTime * 1.6 + instanceMatrix[3].x * 1.3 + instanceMatrix[3].y * 0.9) * (0.4 + uWind) * ${lean} * position.y;
-  transformed.x += nodding;`);
+  transformed.x += nodding;
+  vec3 lit = pulseLight(instanceMatrix[3].xyz);
+  transformed *= 1.0 + min(0.3, (lit.r + lit.g + lit.b) * 0.07);
+  vColor.rgb *= 1.0 + lit * 1.5;`);
   };
   material.customProgramCacheKey = () => `growing ${pace} ${lean}`;
 }

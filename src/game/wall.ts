@@ -3,11 +3,12 @@
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import { fbm, mix, noise, seeded, smooth } from './math';
+import { PULSE_GLSL, type PulseUniforms } from './pulse';
 import type { Surface } from './textures';
 import { FACE, HALF, ROUND, V_BACK, V_END, crown, relief, surface, type Relief } from './wallshape';
 
 /** What the wall's shader is told every frame. */
-export interface WallUniforms {
+export interface WallUniforms extends PulseUniforms {
   uCover: { value: THREE.Texture };
   uWet: { value: number };
 }
@@ -104,9 +105,11 @@ export function buildWall(kit: Kit, scene: THREE.Scene, stone: Surface, moss: Su
     shader.uniforms.uCover = uniforms.uCover;
     shader.uniforms.uWet = uniforms.uWet;
     shader.uniforms.uPile = pile;
-    shader.vertexShader = `attribute vec2 aCell;\nvarying vec2 vCell;\n${shader.vertexShader}`
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vCell = aCell;');
-    shader.fragmentShader = `uniform sampler2D uCover;\nuniform sampler2D uPile;\nuniform float uWet;\nvarying vec2 vCell;\n${shader.fragmentShader}`
+    shader.uniforms.uPulse = uniforms.uPulse;
+    shader.uniforms.uPulseColor = uniforms.uPulseColor;
+    shader.vertexShader = `attribute vec2 aCell;\nvarying vec2 vCell;\nvarying vec3 vStone;\n${shader.vertexShader}`
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vCell = aCell;\n  vStone = position;');
+    shader.fragmentShader = `uniform sampler2D uCover;\nuniform sampler2D uPile;\nuniform float uWet;\nvarying vec2 vCell;\nvarying vec3 vStone;\n${PULSE_GLSL}\n${shader.fragmentShader}`
       .replace('#include <color_fragment>', `#include <color_fragment>
   vec4 cover = texture2D(uCover, vCell);
   // The same grain again, finer, so the stone holds up close to.
@@ -121,6 +124,8 @@ export function buildWall(kit: Kit, scene: THREE.Scene, stone: Surface, moss: Su
   diffuseColor.rgb *= mix(1.0, 0.6, uWet * (1.0 - green * 0.7));
   diffuseColor.rgb = mix(diffuseColor.rgb, pile * vec3(0.17, 0.27, 0.06), green);
   diffuseColor.rgb += vec3(0.16, 0.18, 0.2) * silver * (1.0 - green);`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  totalEmissiveRadiance += pulseLight(vStone) * (0.05 + green * 0.3) * pile;`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   roughnessFactor = mix(roughnessFactor, 0.3, damp * (1.0 - green) * 0.85);
   roughnessFactor = mix(roughnessFactor, 0.2, silver * (1.0 - green));`);

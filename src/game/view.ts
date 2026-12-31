@@ -85,7 +85,7 @@ export class View {
     if (c.y < copingHeight(clamp(c.x, -26, 26)) + 1.1 && this.focus.z > 0) c.z = Math.max(c.z, 3.4 + (FACE - Math.min(c.y, FACE)) * 0.06 + 1.4);
     c.y = Math.max(c.y, Math.max(0, groundHeight(c.x, c.z)) + mix(0.9, 3, back));
     this.look.copy(this.focus);
-    this.look.y += mix(0.45, 0.8, back);
+    this.look.y += mix(0.45, 0.8, back) + this.aside * back * (tall ? 0 : 3.2);
     if (this.aside > 0.001) {
       // On a wide screen the menus sit on the left, so the moss is framed to the right of them. Upright, it is framed above.
       if (tall) this.look.y -= distance * 0.33 * this.aside;

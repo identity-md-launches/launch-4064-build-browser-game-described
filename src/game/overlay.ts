@@ -1,12 +1,15 @@
-// What the game draws over the view: a small mark toward the next drip and
-// toward the snail when it wants a bed, and the ring that fills while the moss
+// What the game draws over the view: a small mark toward the next drip, the
+// snail when it wants a bed, a seed or a firefly, and the ring that fills while the moss
 // closes over it. Placed from the kit's own layout, read every frame, so it
 // never sits on the kit's pieces or runs off the view.
 import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
 import { clamp } from './math';
 
-export interface Mark { at: THREE.Vector3; kind: 'drip' | 'snail'; strength: number }
+export type MarkKind = 'drip' | 'snail' | 'seed' | 'firefly';
+export interface Mark { at: THREE.Vector3; kind: MarkKind; strength: number }
+
+const COLOURS: Record<MarkKind, string> = { drip: '#d9f3f7', snail: '#ffe2ad', seed: '#fff8e6', firefly: '#dcff8a' };
 
 const point = new THREE.Vector3();
 
@@ -36,12 +39,34 @@ function drawSnail(ctx: CanvasRenderingContext2D, x: number, y: number, r: numbe
   ctx.quadraticCurveTo(x + r * 1.55, y + r * 0.7, x + r * 1.5, y - r * 0.15);
 }
 
+function drawSeed(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  ctx.beginPath();
+  for (let i = -3; i <= 3; i += 1) {
+    const a = -Math.PI / 2 + i * 0.42;
+    ctx.moveTo(x, y + r * 0.35);
+    ctx.lineTo(x + Math.cos(a) * r * 1.25, y + r * 0.35 + Math.sin(a) * r * 1.35);
+  }
+  ctx.moveTo(x, y + r * 0.35);
+  ctx.lineTo(x, y + r * 1.35);
+}
+
+function drawFirefly(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  ctx.beginPath();
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i / 8) * Math.PI * 2;
+    ctx.moveTo(x + Math.cos(a) * r * 0.85, y + Math.sin(a) * r * 0.85);
+    ctx.lineTo(x + Math.cos(a) * r * 1.35, y + Math.sin(a) * r * 1.35);
+  }
+  ctx.moveTo(x + r * 0.38, y);
+  ctx.arc(x, y, r * 0.38, 0, Math.PI * 2);
+}
+
 export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera: THREE.PerspectiveCamera, marks: Mark[], ring: { at: THREE.Vector3; part: number } | null, clock: number, still: boolean): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const { free } = layout;
-  const margin = layout.shape === 'wide' ? 34 : 24;
+  const margin = layout.shape === 'wide' ? 34 : 30;
   const l = free.left + margin;
   const r = free.right - margin;
   const t = free.top + margin;
@@ -76,12 +101,14 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
     ctx.fill();
     if (mark.kind === 'drip') {
       drawDrop(ctx, x, y + bob + 1, size * 0.72);
-      ctx.fillStyle = '#d9f3f7';
+      ctx.fillStyle = COLOURS.drip;
       ctx.fill();
     } else {
-      drawSnail(ctx, x - 1, y + bob, size * 0.78);
-      ctx.strokeStyle = '#ffe2ad';
-      ctx.lineWidth = 1.8;
+      if (mark.kind === 'snail') drawSnail(ctx, x - 1, y + bob, size * 0.78);
+      else if (mark.kind === 'seed') drawSeed(ctx, x, y + bob, size * 0.9);
+      else drawFirefly(ctx, x, y + bob, size * 0.95);
+      ctx.strokeStyle = COLOURS[mark.kind];
+      ctx.lineWidth = mark.kind === 'seed' ? 1.4 : 1.8;
       ctx.stroke();
     }
     if (!inside) {
@@ -91,7 +118,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
       ctx.moveTo(x + Math.cos(a - 0.28) * reach, y + bob + Math.sin(a - 0.28) * reach);
       ctx.lineTo(x + Math.cos(a) * (reach + 6), y + bob + Math.sin(a) * (reach + 6));
       ctx.lineTo(x + Math.cos(a + 0.28) * reach, y + bob + Math.sin(a + 0.28) * reach);
-      ctx.strokeStyle = mark.kind === 'drip' ? '#d9f3f7' : '#ffe2ad';
+      ctx.strokeStyle = COLOURS[mark.kind];
       ctx.lineWidth = 2.4;
       ctx.stroke();
     }

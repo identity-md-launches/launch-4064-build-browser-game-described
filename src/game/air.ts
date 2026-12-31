@@ -87,7 +87,10 @@ void main() {
 
 const SPARKS = 420;
 
-interface Moth { group: THREE.Group; left: THREE.Mesh; right: THREE.Mesh; at: THREE.Vector3; goal: THREE.Vector3; rest: number; phase: number; here: number }
+/** A flower to visit: where it is, and where on the wall. */
+export interface Perch { x: number; y: number; z: number; u: number; v: number }
+
+interface Moth { flower: Perch | null; group: THREE.Group; left: THREE.Mesh; right: THREE.Mesh; at: THREE.Vector3; goal: THREE.Vector3; rest: number; phase: number; here: number }
 
 export class Air {
   private rain = { uAt: { value: new THREE.Vector3() }, uTime: { value: 0 }, uRain: { value: 0 }, uTint: { value: new THREE.Color() } };
@@ -169,7 +172,7 @@ export class Air {
       group.visible = false;
       for (const m of [right, left, body]) m.castShadow = true;
       scene.add(group);
-      this.moths.push({ group, left, right, at: new THREE.Vector3(-20 + i * 13, 17, 10), goal: new THREE.Vector3(0, 12, 6), rest: 0, phase: i * 2.1, here: 0 });
+      this.moths.push({ flower: null, group, left, right, at: new THREE.Vector3(-20 + i * 13, 17, 10), goal: new THREE.Vector3(0, 12, 6), rest: 0, phase: i * 2.1, here: 0 });
     }
   }
 
@@ -195,8 +198,8 @@ export class Air {
 
   clear(): void { this.life.fill(0); }
 
-  /** `flower` gives a moth an open flower to visit, or null when there is none. */
-  update(dt: number, clock: number, rain: number, sunlit: number, light: THREE.Color, camera: THREE.PerspectiveCamera, viewHeight: number, bloomed: number, flower: () => { x: number; y: number; z: number } | null): void {
+  /** `flower` gives a moth an open flower to visit, or null when there is none. `visited` is told when one has settled on it. */
+  update(dt: number, clock: number, rain: number, sunlit: number, light: THREE.Color, camera: THREE.PerspectiveCamera, viewHeight: number, bloomed: number, flower: () => Perch | null, visited: (at: Perch) => void): void {
     const scale = viewHeight / (2 * Math.tan((camera.fov * Math.PI) / 360));
     this.rain.uAt.value.copy(camera.position);
     this.rain.uTime.value = clock % 1000;
@@ -223,14 +226,16 @@ export class Air {
     this.tintAttribute.needsUpdate = true;
 
     this.moths.forEach((m, i) => {
-      const wanted = bloomed > 6 + i * 22 && rain < 0.15 ? 1 : 0;
+      const wanted = bloomed > 4 + i * 16 && rain < 0.15 ? 1 : 0;
       m.here += (wanted - m.here) * ease(0.5, dt);
       m.group.visible = m.here > 0.03;
       if (!m.group.visible) return;
       m.rest -= dt;
       const near = m.at.distanceTo(m.goal) < 0.25;
       if (m.rest <= 0 && (near || Math.random() < dt * 0.05)) {
+        if (near && m.flower && m.here > 0.6) visited(m.flower);
         const f = flower();
+        m.flower = f;
         if (f) m.goal.set(f.x, f.y + 0.3, f.z + 0.12);
         m.rest = near ? 2.5 + Math.random() * 3 : 0;
       }

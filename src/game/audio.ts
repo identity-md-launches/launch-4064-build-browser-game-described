@@ -5,7 +5,7 @@
 import type { Kit } from '../platform/kit/types';
 import { clamp, mix } from './math';
 
-export type SoundName = 'bud' | 'open' | 'join' | 'found' | 'tuck' | 'wake' | 'dusk' | 'empty';
+export type SoundName = 'bud' | 'open' | 'join' | 'found' | 'tuck' | 'wake' | 'dusk' | 'empty' | 'dew' | 'seed' | 'plant' | 'grown' | 'aim' | 'firefly' | 'wren';
 
 export interface SoundState {
   /** The share of the day gone by. */
@@ -147,6 +147,9 @@ export function createSound(kit: Kit): Sound {
   let nextCricket = 0.5;
   let step = 5;
   let lastBud = 0;
+  let lastDew = 0;
+  let dewStep = 0;
+  let fly = 0;
 
   return {
     update(dt, state) {
@@ -220,6 +223,32 @@ export function createSound(kit: Kit): Sound {
       } else if (name === 'dusk') {
         [0, 3, 5, 8, 10].forEach((n, i) => key(pitch(n), now + i * 0.5, 0.075, (i - 2) * 0.2));
         tone('triangle', pitch(0, -1), now, 2, 7, 0.08, 0, 0.8);
+      } else if (name === 'dew') {
+        if (now - lastDew < 0.05) return;
+        lastDew = now;
+        dewStep = (dewStep + 1) % 6;
+        drop(pitch(5 + dewStep, 1), now, 0.045, (Math.random() - 0.5) * 0.8);
+      } else if (name === 'seed') {
+        [6, 8, 11].forEach((n, i) => key(pitch(n), now + i * 0.08, 0.05, (i - 1) * 0.3));
+      } else if (name === 'plant') {
+        [2, 0].forEach((n, i) => tone('triangle', pitch(n, -1), now + i * 0.13, 0.012, 0.5, 0.11, 0, 0.3));
+        [5, 7, 9].forEach((n, i) => key(pitch(n), now + 0.45 + i * 0.12, 0.05, (i - 1) * 0.25));
+      } else if (name === 'grown') {
+        [0, 3, 5, 7, 9, 12].forEach((n, i) => key(pitch(n), now + i * 0.17, 0.06, (i - 2.5) * 0.2));
+        tone('triangle', pitch(3, -1), now, 0.9, 3, 0.05, 0, 0.7);
+      } else if (name === 'aim') {
+        [[0, 5], [3, 8], [5, 10], [7, 12]].forEach((two, i) => two.forEach((n) => key(pitch(n), now + i * 0.2, 0.06, (i - 1.5) * 0.25)));
+        tone('triangle', pitch(0, -1), now, 0.4, 4, 0.08, 0, 0.8);
+      } else if (name === 'firefly') {
+        fly = (fly + 1) % 6;
+        key(pitch(4 + fly, 1), now, 0.045, (Math.random() - 0.5));
+        key(pitch(6 + fly, 1), now + 0.16, 0.03, (Math.random() - 0.5));
+      } else if (name === 'wren') {
+        // Loud for its size: a quick run up, a rattle, and a last sweet note.
+        for (let i = 0; i < 17; i += 1) {
+          const trill = i > 6 && i < 14;
+          tone('sine', trill ? 3500 + (i % 2) * 520 : 2700 + ((i * 7) % 5) * 330, now + i * (trill ? 0.062 : 0.095) + (trill ? 0.2 : i >= 14 ? 0.0 : 0), 0.008, trill ? 0.045 : 0.075, 0.022, 0.25, 0.5);
+        }
       } else {
         tone('sine', pitch(0), now, 0.01, 0.25, 0.03, 0, 0.3);
       }

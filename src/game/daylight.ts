@@ -11,7 +11,7 @@ export interface Daylight {
   horizon: THREE.Color;
   bounce: THREE.Color;
   fill: number;
-  /** 0 by day, 1 when the first stars are out. */
+  /** 0 by day, 1 when the stars are out. */
   night: number;
 }
 
@@ -24,9 +24,10 @@ const HOURS: Hour[] = [
   hour(0.12, 0x6f9ac4, 0xf4d9b4, 0xffd6a8, 3.2, 1.05),
   hour(0.35, 0x4f8fcb, 0xcfe3e6, 0xfff0d6, 3.5, 1.1),
   hour(0.6, 0x4c89c4, 0xd6e4df, 0xfff1d8, 3.4, 1.1),
-  hour(0.78, 0x6188b4, 0xf3d6a6, 0xffcd8a, 3.1, 1),
-  hour(0.9, 0x54628f, 0xf0ab80, 0xffb684, 2.7, 0.95),
-  hour(1, 0x3b4877, 0xb47f88, 0xe88a70, 1.1, 0.95),
+  hour(0.74, 0x6188b4, 0xf3d6a6, 0xffcd8a, 3.1, 1),
+  hour(0.83, 0x54628f, 0xf2a878, 0xffa968, 2.5, 0.9),
+  hour(0.91, 0x39477a, 0xb9788a, 0xe07a66, 1.05, 0.78),
+  hour(1, 0x1d2a55, 0x55567f, 0xa9b8ec, 0.75, 0.82),
 ];
 
 const GREY_HIGH = new THREE.Color(0x76858f);
@@ -57,7 +58,7 @@ export function daylight(p: number, cloud: number, out: Daylight): void {
   out.horizon.lerp(GREY_LOW, grey).multiplyScalar(mix(1, dim, grey));
   out.bounce.copy(EARTH).lerp(out.horizon, 0.25);
   out.fill = mix(a.fill, b.fill, t) * (1 - cloud * 0.1);
-  out.night = smooth(0.92, 1, p);
+  out.night = smooth(0.82, 0.97, p);
 }
 
 export interface Shower { from: number; to: number }
@@ -65,8 +66,8 @@ export interface Shower { from: number; to: number }
 /** Two showers a day, never quite at the same hour. */
 export function forecast(rand: Rand): Shower[] {
   const first = 0.25 + rand() * 0.05;
-  const second = 0.6 + rand() * 0.06;
-  return [{ from: first, to: first + 0.14 }, { from: second, to: second + 0.15 }];
+  const second = 0.55 + rand() * 0.05;
+  return [{ from: first, to: first + 0.13 }, { from: second, to: second + 0.14 }];
 }
 
 /** How hard it rains (0 to 1) and how cloudy it is, which comes a little sooner and goes a little later. */
@@ -78,4 +79,10 @@ export function weather(p: number, showers: Shower[]): { rain: number; cloud: nu
     cloud = Math.max(cloud, smooth(s.from - 0.05, s.from + 0.01, p) * (1 - smooth(s.to - 0.02, s.to + 0.04, p)));
   }
   return { rain, cloud };
+}
+
+/** How bright the rainbow is: it comes as the second shower goes, while the sun is still up. */
+export function rainbow(p: number, showers: Shower[]): number {
+  const last = showers[showers.length - 1];
+  return last ? smooth(last.to - 0.03, last.to + 0.02, p) * (1 - smooth(last.to + 0.07, last.to + 0.13, p)) : 0;
 }

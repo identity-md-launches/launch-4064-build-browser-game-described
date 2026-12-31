@@ -67,7 +67,7 @@ export class Finds {
     };
     lay(-8.6, 9.6, 0.4, 0.2, marble, 'A blue glass marble, lost one summer and never missed.');
     lay(10.2, 3.1, -0.5, 0.05, key, 'A small brass key. Nothing left for it to open.');
-    lay(-17.2, 5.6, 0.2, 0.02, button, 'A red coat button, still bright.');
+    lay(-17.2, 5.6, 0.2, 0.24, button, 'A red coat button, still bright.');
     lay(8.8, 17.4, 1.1, 0.2, acorn, 'An acorn, put here by somebody who forgot.');
     lay(18.8, 6.3, 0.3, 0, thimble, 'A silver thimble. The rain has filled it.');
     lay(-14.6, 16.4, 0.8, 0.02, bell, 'A tiny bell from the collar of a cat.');

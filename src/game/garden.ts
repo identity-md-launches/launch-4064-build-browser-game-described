@@ -112,6 +112,7 @@ uniform vec3 uSun;
 uniform float uCloud;
 uniform float uNight;
 uniform float uTime;
+uniform float uBow;
 varying vec3 vDirection;
 float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vnoise(vec2 p) {
@@ -141,13 +142,27 @@ void main() {
   vec2 spot = fract(d.xz / (up + 0.4) * 90.0) - 0.5 + (vec2(h21(cell + 3.0), h21(cell + 9.0)) - 0.5) * 0.6;
   float star = step(0.975, h21(cell)) * smoothstep(0.16, 0.02, length(spot)) * uNight * (1.0 - amount) * smoothstep(0.12, 0.5, up);
   sky += vec3(0.9, 0.92, 1.0) * star * 0.9;
+  // The rainbow stands opposite the sun, held a little higher than a real one so the wall never hides it.
+  float off = acos(clamp(dot(d, normalize(vec3(-uSun.x * 0.7, -0.16, -uSun.z))), -1.0, 1.0));
+  float band = (off - 0.56) / 0.085;
+  vec3 bow = clamp(vec3(1.5 - abs(band - 0.95) * 2.6, 1.35 - abs(band - 0.52) * 3.0, 1.4 - abs(band - 0.12) * 3.2), 0.0, 1.0);
+  sky += bow * step(0.0, band + 0.4) * uBow * 0.27 * smoothstep(-0.02, 0.1, d.y);
+  sky += vec3(0.05) * smoothstep(0.56, 0.4, off) * uBow;
+  // The moon comes up as the light goes.
+  vec3 toMoon = normalize(vec3(0.09, 0.3, -0.95));
+  float moon = dot(d, toMoon);
+  float dark = smoothstep(0.99935, 0.9996, dot(d, normalize(toMoon + vec3(0.017, 0.011, 0.0))));
+  float face = smoothstep(0.9993, 0.99945, moon);
+  float cloudless = 1.0 - amount * 0.75;
+  sky += (vec3(1.0, 0.96, 0.84) * face * (1.0 - dark) * 1.5 + vec3(0.5, 0.56, 0.75) * (pow(max(moon, 0.0), 260.0) * 0.4 + face * 0.05)) * uNight * cloudless;
   gl_FragColor = vec4(sky, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
 
 export interface Garden {
-  update(dt: number, clock: number, day: Daylight, cloud: number, camera: THREE.Camera): void;
+  /** `bow`: how bright the rainbow is. */
+  update(day: Daylight, cloud: number, bow: number, camera: THREE.Camera): void;
 }
 
 export function buildGarden(kit: Kit, scene: THREE.Scene, uniforms: GardenUniforms, turf: Surface, bark: Surface): Garden {
@@ -159,7 +174,7 @@ export function buildGarden(kit: Kit, scene: THREE.Scene, uniforms: GardenUnifor
   // ---- sky -----------------------------------------------------------------
   const sky = {
     uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uSunColor: { value: new THREE.Color() },
-    uSun: { value: new THREE.Vector3(0, 1, 0) }, uCloud: { value: 0 }, uNight: { value: 0 }, uTime: uniforms.uTime,
+    uSun: { value: new THREE.Vector3(0, 1, 0) }, uCloud: { value: 0 }, uNight: { value: 0 }, uBow: { value: 0 }, uTime: uniforms.uTime,
   };
   const dome = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 20), new THREE.ShaderMaterial({ uniforms: sky, vertexShader: SKY_VERTEX, fragmentShader: SKY_FRAGMENT, side: THREE.BackSide, depthWrite: false, fog: false }));
   dome.renderOrder = -10;
@@ -207,7 +222,8 @@ export function buildGarden(kit: Kit, scene: THREE.Scene, uniforms: GardenUnifor
   ground.receiveShadow = true;
   scene.add(ground);
 
-  const pond = new THREE.Mesh(new THREE.CircleGeometry(POND.r + 6, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x3d5a60, roughness: 0.08, metalness: 0.55, bumpMap: turf.relief, bumpScale: 0.15, envMapIntensity: 2.4 }));
+  const pondMaterial = new THREE.MeshStandardMaterial({ color: 0x3d5a60, roughness: 0.08, metalness: 0.55, bumpMap: turf.relief, bumpScale: 0.15, envMapIntensity: 2.4 });
+  const pond = new THREE.Mesh(new THREE.CircleGeometry(POND.r + 6, 48).rotateX(-Math.PI / 2), pondMaterial);
   pond.position.set(POND.x, -0.9, POND.z);
   scene.add(pond);
 
@@ -415,7 +431,7 @@ export function buildGarden(kit: Kit, scene: THREE.Scene, uniforms: GardenUnifor
   scene.add(pebble);
 
   return {
-    update(_dt, _clock, day, cloud, camera) {
+    update(day, cloud, bow, camera) {
       dome.position.copy(camera.position);
       sky.uZenith.value.copy(day.zenith);
       sky.uHorizon.value.copy(day.horizon);
@@ -423,6 +439,9 @@ export function buildGarden(kit: Kit, scene: THREE.Scene, uniforms: GardenUnifor
       sky.uSun.value.copy(day.sun);
       sky.uCloud.value = clamp(cloud, 0, 1);
       sky.uNight.value = day.night;
+      sky.uBow.value = bow;
+      // The pond gives back the evening sky, which the fixed reflection knows nothing of.
+      pondMaterial.emissive.copy(day.horizon).lerp(day.zenith, 0.35).multiplyScalar(0.5 * day.night);
     },
   };
 }
